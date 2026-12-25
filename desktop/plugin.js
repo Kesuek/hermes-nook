@@ -1880,6 +1880,43 @@ function bindEvents(ctx) {
     })
   )
 
+  /* Agent commands the avatar (nook_scene tool): go <station>, eat, emote/wave */
+  disposers.push(
+    host.onEvent('plugin.hermes-nook.scene.cmd', (ev) => {
+      const p = (ev && typeof ev === 'object' ? (ev.payload && typeof ev.payload === 'object' ? ev.payload : ev) : {}) || {}
+      const cmd = String(p.cmd || '').toLowerCase()
+      const value = String(p.value || '').toLowerCase()
+      const halt = () => {
+        if (livingNext) {
+          clearInterval(livingNext)
+          livingNext = null
+        }
+        livingRunning = false
+        livingTarget = ''
+        livingSince = 0
+        livingEatAt = 0
+        if (livingTimer) {
+          clearTimeout(livingTimer)
+          livingTimer = null
+        }
+        if ($phase.get() === 'living') {
+          $phase.set('idle')
+          postScene({ t: 'phase', value: 'idle' })
+        }
+      }
+      if (cmd === 'go' && value) {
+        halt()
+        sendGo(value)
+      } else if (cmd === 'eat') {
+        postScene({ t: 'cmd', name: 'eat', value: '' })
+      } else if (cmd === 'emote') {
+        sendEmote(value || 'wave')
+      } else if (cmd === 'wave') {
+        sendEmote('wave')
+      }
+    })
+  )
+
   const onMessage = (ev) => {
     const d = ev.data
     if (!d || typeof d !== 'object') return

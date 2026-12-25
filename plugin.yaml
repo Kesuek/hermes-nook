@@ -6,6 +6,7 @@ author: Kesuek
 kind: desktop
 license: MIT
 tags: [desktop, avatar, meeting, voice, 3d]
-provides_tools: []
+provides_tools:
+  - nook_scene
 provides_hooks: []
 requires_env: []
