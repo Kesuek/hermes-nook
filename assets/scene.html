@@ -25,8 +25,9 @@ const __V = window.__THREE || {}
 const THREE = __V.THREE
 const GLTFLoader = __V.GLTFLoader
 if (!THREE || !GLTFLoader) {
-  document.getElementById('err').style.display = 'block'
-  document.getElementById('err').textContent = 'Three.js vendor bundle missing (assets/vendor/three.iife.min.js)'
+  const errEl = document.getElementById('err')
+  errEl.style.display = 'block'
+  errEl.textContent = 'Three.js vendor bundle missing · boot=' + (window.__VENDOR_BOOT || 'none') + ' · html=' + document.documentElement.outerHTML.length
   throw new Error('Three.js vendor bundle missing')
 }
 
