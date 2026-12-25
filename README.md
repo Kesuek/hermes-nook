@@ -58,7 +58,6 @@ Deploy: install the plugin folder from the Hermes plugins page (Desktop target) 
 
 - Room, furniture, Herman, Hermine, Hermobot and the rig templates were produced for this plugin (MIT for the plugin code).
 - The shared animation sets contain generic skeleton clips for the shipped rigs.
-- Felix and the Nous-Girl avatar are **not** part of this repository.
 
 ## Layout data
 
