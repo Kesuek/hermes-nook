@@ -32,7 +32,6 @@ DEFAULTS: dict = {
     "room": "room-v2",
     "avatar": "herman",
     "session": "",  # "" = active session; else pinned session id
-    "voice": "",  # "" = Hermes tts config voice
     "stt": {"language": "de", "enabled": True},
     "tts": {"enabled": True, "muted": False},
     "layout": None,  # list of {key, x, z, yaw}; None = DEFAULT_LAYOUT
@@ -121,44 +120,6 @@ async def get_settings() -> dict:
     return {"settings": _load()}
 
 
-_VOICE_RE = None
-
-
-def _valid_voice(name: str) -> bool:
-    import re
-
-    return bool(re.fullmatch(r"[A-Za-z0-9 _.-]{1,32}", name or ""))
-
-
-async def _apply_hermes_voice(voice: str) -> tuple[bool, str]:
-    """Persist the Hermes TTS voice for the configured provider via the CLI."""
-    provider, entry = _hermes_tts_config()
-    if provider and "voice_id" in entry and "voice" not in entry:
-        key = f"tts.{provider}.voice_id"
-    elif provider and entry:
-        # custom under tts.providers.<p>, built-in under tts.<p>
-        key = f"tts.providers.{provider}.voice" if _provider_is_custom(provider) else f"tts.{provider}.voice"
-    else:
-        key = "tts.voice"
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "hermes",
-            "config",
-            "set",
-            key,
-            voice,
-            "--force",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        out, err = await asyncio.wait_for(proc.communicate(), 25)
-        if proc.returncode != 0:
-            return False, (err or out).decode(errors="replace").strip()[:200]
-        return True, ""
-    except Exception as exc:  # noqa: BLE001
-        return False, str(exc)
-
-
 @_router.put("/settings")
 async def put_settings(payload: dict = Body(...)) -> dict:
     current = _load()
@@ -169,26 +130,13 @@ async def put_settings(payload: dict = Body(...)) -> dict:
             body.pop("layout", None)
         else:
             body["layout"] = cleaned
-    voice_ok = None
-    voice_err = ""
-    voice = body.get("voice")
-    if isinstance(voice, str) and voice.strip():
-        voice = voice.strip()
-        if not _valid_voice(voice):
-            raise HTTPException(status_code=400, detail="ungültiger Voice-Name")
-        voice_ok, voice_err = await _apply_hermes_voice(voice)
-        if voice_ok:
-            body["voice"] = voice
-        else:
-            body.pop("voice", None)
+    # Voice is Hermes' own TTS setting (read through the SDK media service);
+    # the plugin never rewrites config.yaml.
+    body.pop("voice", None)
+    current.pop("voice", None)
     current.update(body)
     saved = _save(current)
-    res: dict = {"settings": saved}
-    if voice_ok is not None:
-        res["voice_applied"] = voice_ok
-        if not voice_ok:
-            res["voice_error"] = voice_err
-    return res
+    return {"settings": saved}
 
 
 @_router.get("/bootstrap")
@@ -344,108 +292,68 @@ async def stt(request: Request) -> dict:
         raise HTTPException(status_code=400, detail="Audio ist leer")
     if len(raw) > 30 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Audio ist zu groß")
+    media = _sdk_media()
+    if media is None:
+        return {"ok": False, "error": "STT nicht verfügbar: Media-Service fehlt"}
     fd, path = tempfile.mkstemp(prefix="mya-stt-", suffix=suffix)
     os.close(fd)
-    sdk_result = None
-    sdk_err = ""
-    res = {}
     try:
         Path(path).write_bytes(raw)
-        media = _sdk_media()
-        if media is not None:
-            try:
-                tr = await asyncio.to_thread(media.transcribe, path)
-                sdk_result = {
-                    "ok": True,
-                    "transcript": str(getattr(tr, "text", "") or "").strip(),
-                    "provider": getattr(tr, "provider", None),
-                    "via": "sdk-media",
-                }
-            except Exception as exc:  # noqa: BLE001 — fall back to the direct chain
-                sdk_err = str(exc)
-        if sdk_result is None:
-            from speech.voice.mode import transcribe_recording
-
-            res = await asyncio.to_thread(transcribe_recording, path)
+        tr = await asyncio.to_thread(media.transcribe, path)
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": f"STT nicht verfügbar: {exc}"}
+        err = str(exc)
+        if "empty transcript" in err.lower() or "no speech" in err.lower():
+            return {"ok": True, "transcript": ""}
+        return {"ok": False, "error": f"STT nicht verfügbar: {err}"}
     finally:
         try:
             os.unlink(path)
         except OSError:
             pass
-    if sdk_result is not None:
-        return sdk_result
-    if not res.get("success"):
-        err = str(res.get("error") or "")
-        if "empty transcript" in err.lower():
-            return {"ok": True, "transcript": ""}
-        return {"ok": False, "error": err or "Transkription fehlgeschlagen"}
     return {
         "ok": True,
-        "transcript": str(res.get("transcript") or "").strip(),
-        "provider": res.get("provider"),
+        "transcript": str(getattr(tr, "text", "") or "").strip(),
+        "provider": getattr(tr, "provider", None),
+        "via": "sdk-media",
     }
 
 
 @_router.post("/tts")
 async def tts(payload: dict = Body(...)) -> dict:
-    """Synthesize one reply with Hermes' configured TTS provider (configured voice)."""
+    """Synthesize one reply through the SDK media service (Hermes' configured TTS)."""
     text = str((payload or {}).get("text") or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="text fehlt")
     if len(text) > 4000:
         text = text[:4000]
     media = _sdk_media()
-    if media is not None:
-        try:
-            audio = await asyncio.to_thread(media.synthesize, text)
-            paths = [str(x) for x in (getattr(audio, "paths", ()) or ()) if x]
-            if paths:
-                fp = paths[0]
-                data = Path(fp).read_bytes()
-                ext = os.path.splitext(fp)[1].lower()
-                return {
-                    "ok": True,
-                    "mime": _SPEAK_MIME.get(ext, "audio/wav"),
-                    "b64": base64.b64encode(data).decode("ascii"),
-                    "provider": getattr(audio, "provider", None),
-                    "chars": len(text),
-                    "via": "sdk-media",
-                    "parts": len(paths),
-                }
-        except Exception:  # noqa: BLE001 — fall back to the direct tool call
-            pass
+    if media is None:
+        return {"ok": False, "error": "TTS nicht verfügbar: Media-Service fehlt"}
     try:
-        from tools.tts_tool import text_to_speech_tool
-
-        raw = await asyncio.to_thread(text_to_speech_tool, text)
+        audio = await asyncio.to_thread(media.synthesize, text)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"TTS nicht verfügbar: {exc}"}
-    try:
-        res = json.loads(raw) if isinstance(raw, str) else raw
-    except Exception:  # noqa: BLE001
-        return {"ok": False, "error": "ungültige TTS-Antwort"}
-    if not res.get("success"):
-        return {"ok": False, "error": str(res.get("error") or "TTS fehlgeschlagen")}
-    fp = res.get("file_path")
-    if not fp or not os.path.isfile(fp):
+    paths = [str(x) for x in (getattr(audio, "paths", ()) or ()) if x]
+    if not paths:
         return {"ok": False, "error": "TTS-Audiodatei fehlt"}
+    fp = paths[0]
     try:
         data = Path(fp).read_bytes()
     finally:
-        try:
-            os.unlink(fp)
-        except OSError:
-            pass
+        for extra in paths[1:]:
+            try:
+                Path(extra).unlink()
+            except OSError:
+                pass
     ext = os.path.splitext(fp)[1].lower()
-    mime = _SPEAK_MIME.get(ext, "audio/wav")
     return {
         "ok": True,
-        "mime": mime,
+        "mime": _SPEAK_MIME.get(ext, "audio/wav"),
         "b64": base64.b64encode(data).decode("ascii"),
-        "provider": res.get("provider"),
+        "provider": getattr(audio, "provider", None),
         "chars": len(text),
+        "via": "sdk-media",
+        "parts": len(paths),
     }
 
 
@@ -525,132 +433,40 @@ async def tts_stream(payload: dict = Body(...)):
 
 
 # ---------------------------------------------------------------------------
-# Voices: current Hermes TTS voice + optional provider-side list
-# ---------------------------------------------------------------------------
-
-def _hermes_tts_config() -> tuple[str, dict]:
-    """(tts.provider, its settings entry) from config.yaml — no host literals.
-
-    Custom providers live under ``tts.providers.<provider>``; built-in providers
-    (openai, edge, elevenlabs, ...) live under ``tts.<provider>``.
-    """
-    try:
-        import yaml
-
-        cfg = yaml.safe_load((_hermes_home() / "config.yaml").read_text(encoding="utf-8")) or {}
-    except Exception:  # noqa: BLE001
-        return "", {}
-    tts = cfg.get("tts") or {}
-    provider = str(tts.get("provider") or "")
-    providers = tts.get("providers") or {}
-    entry = providers.get(provider) if isinstance(providers, dict) else None
-    if not isinstance(entry, dict):
-        entry = tts.get(provider)
-    return provider, (entry if isinstance(entry, dict) else {})
-
-
-def _provider_is_custom(provider: str) -> bool:
-    try:
-        import yaml
-
-        cfg = yaml.safe_load((_hermes_home() / "config.yaml").read_text(encoding="utf-8")) or {}
-        providers = (cfg.get("tts") or {}).get("providers") or {}
-        return isinstance(providers, dict) and isinstance(providers.get(provider), dict)
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def _current_hermes_voice() -> str:
-    _provider, entry = _hermes_tts_config()
-    if entry.get("voice"):
-        return str(entry["voice"])
-    try:
-        import yaml
-
-        cfg = yaml.safe_load((_hermes_home() / "config.yaml").read_text(encoding="utf-8")) or {}
-        tts = cfg.get("tts") or {}
-        return str(tts.get("voice") or "")
-    except Exception:  # noqa: BLE001
-        return ""
-
+# Voices: the profile's effective TTS choices, read through the SDK media service
 
 @_router.get("/voices")
 async def voices() -> dict:
-    """Current voice plus an optional list.
+    """Effective speech choices of this profile (Hermes' own TTS/STT settings).
 
-    Sources, in order: ``tts.providers.<provider>.voices`` (static list in
-    Hermes config), then ``tts.providers.<provider>.voices_url`` (an HTTP
-    endpoint answering ``{"voices": [...]}``), else just the current voice.
-    Nothing host-specific is hardcoded here.
+    Strictly SDK: ``services.media.settings()``. The plugin never parses
+    config.yaml and never writes TTS settings — whatever Hermes is configured
+    with (provider + voice, e.g. ``voice: felix``) is what the meeting uses.
     """
-    provider, entry = _hermes_tts_config()
-    current = _current_hermes_voice()
     speech: dict | None = None
+    provider = ""
+    current = ""
     media = _sdk_media()
     if media is not None:
         try:
             st = media.settings()
+            provider = str(st.synthesis_provider or "")
+            current = str(st.voice or "")
             speech = {
                 "transcription_enabled": bool(st.transcription_enabled),
                 "transcription_provider": st.transcription_provider,
                 "language": st.language,
-                "synthesis_provider": st.synthesis_provider,
-                "voice": st.voice,
+                "synthesis_provider": provider,
+                "voice": current,
                 "wake_phrase": st.wake_phrase,
             }
-            if st.synthesis_provider:
-                provider = st.synthesis_provider
-            if st.voice:
-                current = st.voice
-        except Exception:  # noqa: BLE001 — settings are a bonus, config still answers
-            speech = None
-    available: list[str] = []
-    source = "hermes-config"
-    raw_list = entry.get("voices")
-    if isinstance(raw_list, list):
-        available = [str(v) for v in raw_list if str(v).strip()]
-    url = str(entry.get("voices_url") or "")
-    if isinstance(raw_list, str) and raw_list.strip():
-        available = [v.strip() for v in raw_list.split(",") if v.strip()]
-    if url.startswith(("http://", "https://")) and not available:
-        try:
-            import httpx
-
-            async with httpx.AsyncClient(timeout=2.5) as client:
-                r = await client.get(url)
-                data = r.json()
-                if isinstance(data, dict) and isinstance(data.get("voices"), list):
-                    available = [str(v) for v in data["voices"]]
-                    source = "voices_url"
-        except Exception:  # noqa: BLE001
-            available = []
-    if not available:
-        # OpenAI-compatible servers advertise per-model voice catalogs at /models
-        base = str(entry.get("base_url") or "").rstrip("/")
-        model = str(entry.get("model") or "")
-        if base.startswith(("http://", "https://")) and model:
-            try:
-                import httpx
-
-                async with httpx.AsyncClient(timeout=2.5) as client:
-                    r = await client.get(base + "/models")
-                    data = r.json()
-                rows = data.get("data") if isinstance(data, dict) else None
-                for row in rows or []:
-                    if isinstance(row, dict) and row.get("id") == model:
-                        vs = row.get("voices")
-                        if isinstance(vs, list):
-                            available = [str(v) for v in vs if str(v).strip()]
-                            source = "provider-models"
-                        break
-            except Exception:  # noqa: BLE001
-                available = []
-    if not available and current:
-        available = [current]
+        except Exception as exc:  # noqa: BLE001
+            return {"current": "", "provider": "", "available": [], "source": "sdk-error", "speech": None, "error": str(exc)[:200]}
+    available = [current] if current else []
     return {
         "current": current,
         "provider": provider,
         "available": available,
-        "source": source,
+        "source": "sdk-media",
         "speech": speech,
     }

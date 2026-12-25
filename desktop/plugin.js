@@ -62,7 +62,6 @@ const $voices = atom({ current: '', available: [] })
 const $settingsMsg = atom('')
 const $fSession = atom('')
 const $fAvatar = atom('herman')
-const $fVoice = atom('')
 const $fLiving = atom('25')
 const $avatarKey = atom(0)
 let pluginCtx = null
@@ -948,21 +947,23 @@ function SettingsPanel() {
   const msg = useValue($settingsMsg)
   const fSession = useValue($fSession)
   const fAvatar = useValue($fAvatar)
-  const fVoice = useValue($fVoice)
   const fLiving = useValue($fLiving)
 
   useEffect(() => {
     const c = $settings.get() || {}
     $fSession.set(String(c.session || ''))
     $fAvatar.set(String(c.avatar || 'herman'))
-    $fVoice.set(String(c.voice || ''))
     $fLiving.set(String(c.living_idle_seconds || 25))
     pluginCtx
       .rest('/voices')
       .then((r) => {
         if (r) {
-          $voices.set({ current: String(r.current || ''), available: Array.isArray(r.available) ? r.available : [] })
-          if (!$fVoice.get() && r.current) $fVoice.set(String(r.current))
+          $voices.set({
+            current: String(r.current || ''),
+            provider: String(r.provider || ''),
+            available: Array.isArray(r.available) ? r.available : [],
+            error: String(r.error || '')
+          })
         }
       })
       .catch(() => {})
@@ -975,8 +976,6 @@ function SettingsPanel() {
       avatar: String($fAvatar.get() || 'herman'),
       living_idle_seconds: Math.max(5, Math.min(3600, Number($fLiving.get()) || 25))
     }
-    const v = String($fVoice.get() || '').trim()
-    if (v && v !== String(prev.voice || '') && v !== String(voices.current || '')) body.voice = v
     pluginCtx
       .rest('/settings', { method: 'PUT', body })
       .then((r) => {
@@ -986,7 +985,7 @@ function SettingsPanel() {
         }
         $settings.set(r.settings)
         if (body.avatar && body.avatar !== (prev.avatar || 'herman')) $avatarKey.set($avatarKey.get() + 1)
-        $settingsMsg.set(r.voice_applied === false ? 'gespeichert · Stimme nicht übernommen: ' + (r.voice_error || '') : 'gespeichert ✓')
+        $settingsMsg.set('gespeichert ✓')
       })
       .catch((e) => $settingsMsg.set(tr('errorPrefix') + String(e && e.message ? e.message : e)))
   }
@@ -994,8 +993,6 @@ function SettingsPanel() {
   const sel = { fontSize: 12, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--ui-stroke-secondary)', background: 'transparent', color: 'inherit' }
   const inp = { ...sel, width: '100%', boxSizing: 'border-box' }
   const lbl = { fontSize: 11, opacity: 0.7 }
-
-  const voiceOpts = Array.from(new Set([fVoice, voices.current, ...voices.available].filter(Boolean)))
 
   return jsxs('div', {
     style: { padding: 10, fontSize: 12, color: 'var(--ui-text-secondary)', display: 'flex', flexDirection: 'column', gap: 10 },
@@ -1054,20 +1051,15 @@ function SettingsPanel() {
           })
         ]
       }),
-      jsxs('label', {
+      jsxs('div', {
         children: [
-          jsx('div', { style: lbl, children: t('voiceLabel', voices.current || cfg.voice || '—') }),
-          jsx('input', {
+          jsx('div', { style: lbl, children: t('voiceLabel', voices.current || '—') }),
+          jsx('div', {
             id: 'felix-set-voice',
-            style: inp,
-            value: fVoice,
-            list: 'felix-voice-list',
-            onChange: (e) => $fVoice.set(e.target.value)
+            style: { fontSize: 12, opacity: 0.85 },
+            children: voices.provider ? String(voices.current || '—') + ' · ' + voices.provider : String(voices.current || '—')
           }),
-          jsx('datalist', {
-            id: 'felix-voice-list',
-            children: voiceOpts.map((v) => jsx('option', { value: v }, v))
-          })
+          voices.error ? jsx('div', { style: { fontSize: 11, color: 'var(--ui-danger, #e66)' }, children: voices.error }) : null
         ]
       }),
       jsxs('div', {
@@ -1925,7 +1917,7 @@ export default {
         avatar: 'Avatar',
         hermobotLabel: 'Hermobot (charging dock)',
         livingIdle: 'Living mode after … seconds idle (default 25)',
-        voiceLabel: (v) => `Voice (current: ${v})`,
+        voiceLabel: (v) => `Voice (from Hermes: ${v})`,
         save: 'Save',
         roomEditOpen: 'Edit room (floor plan)',
         settingsHint: 'STT/TTS: Hermes config (stt.* / tts.*), room layout via floor plan.',
@@ -1991,7 +1983,7 @@ export default {
         avatar: 'Avatar',
         hermobotLabel: 'Hermobot (Ladestation)',
         livingIdle: 'Living-Mode nach … Sekunden Leerlauf (Standard 25)',
-        voiceLabel: (v) => `Stimme (aktuell: ${v})`,
+        voiceLabel: (v) => `Stimme (aus Hermes: ${v})`,
         save: 'Speichern',
         roomEditOpen: 'Raum einrichten (Grundriss)',
         settingsHint: 'STT/TTS: Hermes-Config (stt.* / tts.*), Raum-Layout per Grundriss.',
