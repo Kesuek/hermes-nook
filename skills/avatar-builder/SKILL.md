@@ -1,9 +1,9 @@
 ---
 name: avatar-builder
-description: Build a custom avatar or furniture piece for Meet Your Agent (rig, clips, morphs, validation).
+description: Build a custom avatar or furniture piece for 3D Hermes (rig, clips, morphs, validation).
 ---
 
-# Building custom avatars and furniture (Meet Your Agent)
+# Building custom avatars and furniture (3D Hermes)
 
 Shipped in `assets/rig/`:
 - `Rig-no-tail.blend` (40 bones), `Rig-with-tail.blend` (48 = 40 + `Schweif.00..07`)
