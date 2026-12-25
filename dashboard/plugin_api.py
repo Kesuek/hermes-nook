@@ -241,15 +241,51 @@ async def bootstrap() -> dict:
         "layout": layout,
         "default_layout": DEFAULT_LAYOUT,
         "settings": settings,
+        "avatars": _avatar_choices(),
     }
+
+
+def _local_avatars_dir() -> Path:
+    """User-local avatars (not part of the repo/package): plugin-data/<id>/avatars/*.glb."""
+    return _hermes_home() / "plugin-data" / PLUGIN_ID / "avatars"
+
+
+_BUILTIN_AVATARS: list[tuple[str, str]] = [
+    ("herman", "Herman"),
+    ("hermine", "Hermine"),
+    ("hermobot", "Hermobot"),
+]
+
+
+def _avatar_choices() -> list[dict]:
+    out = [{"value": v, "label": lbl} for v, lbl in _BUILTIN_AVATARS]
+    seen = {v.lower() for v, _ in _BUILTIN_AVATARS}
+    try:
+        for f in sorted(_local_avatars_dir().glob("*.glb")):
+            stem = f.stem
+            if stem.lower() in seen or not stem:
+                continue
+            seen.add(stem.lower())
+            out.append({"value": stem, "label": stem})
+    except OSError:
+        pass
+    return out
 
 
 @_router.get("/asset")
 async def asset(name: str = Query(..., min_length=1, max_length=120)) -> dict:
-    """Serve one Wunschraum asset as base64 (JSON door, no traversal)."""
+    """Serve one Wunschraum asset as base64 (JSON door, no traversal).
+
+    Falls back to the user-local avatars dir (plugin-data/<id>/avatars/) for
+    avatar GLBs that are not shipped in the plugin package.
+    """
     if "/" in name or "\\" in name or ".." in name:
         raise HTTPException(status_code=400, detail="invalid name")
     path = _assets_dir() / "room" / name
+    if not path.is_file():
+        local = _local_avatars_dir() / name
+        if local.is_file():
+            path = local
     if not path.is_file():
         raise HTTPException(status_code=404, detail=f"asset fehlt: {name}")
     raw = path.read_bytes()

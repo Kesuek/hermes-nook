@@ -88,6 +88,11 @@ const $fVoice = atom('')
 const $settingsMsg = atom('')
 const $fSession = atom('')
 const $fAvatar = atom('herman')
+const $avatars = atom([
+  { value: 'herman', label: 'Herman' },
+  { value: 'hermine', label: 'Hermine' },
+  { value: 'hermobot', label: 'Hermobot' }
+])
 const $fLiving = atom('25')
 const $avatarKey = atom(0)
 let pluginCtx = null
@@ -171,6 +176,7 @@ async function loadBootstrap(ctx) {
       aktionen: b.aktionen || {}
     }
     $modDefs.set(b.modules || {})
+    if (Array.isArray(b.avatars) && b.avatars.length) $avatars.set(b.avatars)
     $layout.set((b.layout || []).map((it) => ({ key: it.key, x: it.x, z: it.z, yaw: it.yaw || 0 })))
     $settings.set(b.settings || {})
     const ttsCfg = (b.settings && b.settings.tts) || {}
@@ -961,6 +967,7 @@ function SettingsPanel() {
   const msg = useValue($settingsMsg)
   const fSession = useValue($fSession)
   const fAvatar = useValue($fAvatar)
+  const avatars = useValue($avatars)
   const fLiving = useValue($fLiving)
 
   useEffect(() => {
@@ -1049,11 +1056,9 @@ function SettingsPanel() {
             style: sel,
             value: fAvatar,
             onChange: (e) => $fAvatar.set(e.target.value),
-            children: [
-              jsx('option', { value: 'herman', children: 'Herman' }),
-              jsx('option', { value: 'hermine', children: 'Hermine' }),
-              jsx('option', { value: 'hermobot', children: t('hermobotLabel') })
-            ]
+            children: avatars.map((a) =>
+              jsx('option', { value: a.value, children: a.value === 'hermobot' ? t('hermobotLabel') : (a.label || a.value) }, a.value)
+            )
           })
         ]
       }),
