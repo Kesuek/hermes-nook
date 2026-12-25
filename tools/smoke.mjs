@@ -1,16 +1,24 @@
 
 import plugin, { __test } from '../desktop/plugin.js'
-import { host } from '@hermes/plugin-sdk'
+import { host, __setBundles } from '@hermes/plugin-sdk'
 
 const registrations = []
 const disposers = []
 const restCalls = []
 const ctx = {
   register: (c) => registrations.push(c),
+  i18n: {
+    register: (b) => { __setBundles(b); globalThis.__i18nEn = b.en || {} },
+    t: (k, ...a) => {
+      const b = globalThis.__i18nEn || {}
+      const e = b[k]
+      return typeof e === 'function' ? e(...a) : (e != null ? e : k)
+    }
+  },
   onDispose: (fn) => disposers.push(fn),
   rest: async (path, opts) => {
     restCalls.push(path)
-    if (path === '/bootstrap') return { scene_html: '<html></html>', layout: [{ key: 'Bett', x: 0, z: 0, yaw: 0 }], modules: { Bett: { boxes: [[0, 0.3, 0, 1, 0.7, 2]] } }, aktionen: {} }
+    if (path === '/bootstrap') return { scene_html: '<html></html>', layout: [{ key: 'Bed', x: 0, z: 0, yaw: 0 }], modules: { Bed: { boxes: [[0, 0.3, 0, 1, 0.7, 2]] } }, aktionen: {} }
     if (path.startsWith('/asset')) return { b64: '' }
     if (path === '/voices') return { current: 'felix', available: ['felix', 'testvox', 'lena'], source: 'test' }
     if (path === '/settings') return { settings: {} }
@@ -42,7 +50,7 @@ for (const r of registrations) {
 console.log('registered:', registrations.map((r) => r.id).join(','), '| renders:', renders)
 
 // open meet dialog via event
-host.__emit('plugin.felix-avatar.meet.open', {})
+host.__emit('plugin.meet-your-agent.meet.open', {})
 for (const r of registrations) if (typeof r.render === 'function') walk(r.render())
 console.log('meet dialog open: ok')
 

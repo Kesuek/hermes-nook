@@ -17,6 +17,7 @@ import {
   host,
   atom,
   useValue,
+  usePluginI18n,
   PANES_AREA,
   PALETTE_AREA,
   STATUSBAR_AREAS
@@ -25,6 +26,9 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect } from 'react'
 
 const ID = 'meet-your-agent'
+
+/* i18n: tr() is wired to ctx.i18n.t in register(); components use usePluginI18n(ID) */
+let tr = (k, ...a) => k
 
 /* ------------------------------------------------------------------ */
 /* State (module scope — a body-scoped atom loses every write)         */
@@ -126,14 +130,14 @@ function sendSceneInit() {
     avatar: cfg.avatar || 'herman'
   })
   sceneReady = true
-  $sceneStatus.set('baut auf …')
+  $sceneStatus.set(tr('building'))
 }
 
 async function loadBootstrap(ctx) {
   try {
     const b = await ctx.rest('/bootstrap')
     if (!b || !b.scene_html) {
-      $sceneErr.set('Bootstrap leer — Backend liefert scene.html nicht')
+      $sceneErr.set(tr('errBootstrap'))
       return
     }
     sceneCtx = {
@@ -148,7 +152,7 @@ async function loadBootstrap(ctx) {
     if (ttsCfg.enabled === false) $mutedAgent.set(true)
     $sceneHtml.set(b.scene_html)
   } catch (e) {
-    $sceneErr.set('Backend nicht erreichbar (/bootstrap): ' + String(e && e.message ? e.message : e))
+    $sceneErr.set(tr('errBackend') + String(e && e.message ? e.message : e))
   }
 }
 
@@ -175,15 +179,8 @@ function loadDevices() {
 }
 
 function phaseLabel(p) {
-  return (
-    {
-      idle: 'bereit',
-      thinking: 'denkt nach …',
-      working: 'arbeitet …',
-      speaking: 'spricht',
-      living: 'allein im Raum'
-    }[p] || p
-  )
+  const k = { idle: 'phaseIdle', thinking: 'phaseThinking', working: 'phaseWorking', speaking: 'phaseSpeaking', living: 'phaseLiving' }[p]
+  return k ? tr(k) : p
 }
 
 /* ------------------------------------------------------------------ */
@@ -286,13 +283,13 @@ async function startMic() {
   stopMic()
   const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : null
   if (!md || !md.getUserMedia) {
-    $voiceMsg.set('Kein Mikrofon-Zugriff in diesem Client')
+    $voiceMsg.set(tr('errNoMic'))
     return
   }
   try {
     meet.stream = await md.getUserMedia(micConstraints())
   } catch (e) {
-    $voiceMsg.set('Mikro: ' + String(e && e.message ? e.message : e))
+    $voiceMsg.set(tr('micPrefix') + String(e && e.message ? e.message : e))
     return
   }
   const AC = window.AudioContext || window.webkitAudioContext
@@ -304,7 +301,7 @@ async function startMic() {
   src.connect(meet.analyser)
   startContinuousRecorder()
   meet.poll = setInterval(micTick, 100)
-  $voiceMsg.set('Mikro an')
+  $voiceMsg.set(tr('micOn'))
 }
 
 /* Dauerläufer-Recorder (Chunks alle 200 ms). Er liefert den Vorlauf: beim
@@ -425,15 +422,15 @@ async function finishUtterance(pcm) {
     })
     if (r && r.ok) {
       if (r.transcript) {
-        $voiceMsg.set('gehört: ' + r.transcript)
+        $voiceMsg.set(tr('heard') + r.transcript)
         submitUserText(r.transcript)
       }
     } else {
-      $voiceMsg.set('STT-Fehler: ' + ((r && r.error) || 'unbekannt'))
+      $voiceMsg.set(tr('sttErr') + ((r && r.error) || tr('unknown')))
       sendEmote('sad')
     }
   } catch (e) {
-    $voiceMsg.set('STT-Fehler: ' + String(e && e.message ? e.message : e))
+    $voiceMsg.set(tr('sttErr') + String(e && e.message ? e.message : e))
     sendEmote('sad')
   } finally {
     meet.busy = false
@@ -604,7 +601,7 @@ async function speak(text) {
   stopSpeech()
   const epoch = speechEpoch
   let pending = synthSentence(sentences[0]).catch((e) => {
-    $voiceMsg.set('TTS-Fehler: ' + String(e && e.message ? e.message : e))
+    $voiceMsg.set(tr('ttsErr') + String(e && e.message ? e.message : e))
     sendEmote('sad')
     return null
   })
@@ -617,7 +614,7 @@ async function speak(text) {
     if (!url) break
     const nextUrl = i + 1 < sentences.length
       ? synthSentence(sentences[i + 1]).catch((e) => {
-          $voiceMsg.set('TTS-Fehler: ' + String(e && e.message ? e.message : e))
+          $voiceMsg.set(tr('ttsErr') + String(e && e.message ? e.message : e))
           return null
         })
       : null
@@ -658,6 +655,7 @@ function stopMeetingAudio() {
 /* ------------------------------------------------------------------ */
 
 function MeetDialog() {
+  const t = usePluginI18n(ID)
   const open = useValue($meetOpen)
   const dv = useValue($devices)
   const mics = dv.mics
@@ -735,10 +733,10 @@ function MeetDialog() {
           jsxs('div', {
             style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
             children: [
-              jsx('div', { style: { fontSize: 15, fontWeight: 600 }, children: 'Meeting' }),
+              jsx('div', { style: { fontSize: 15, fontWeight: 600 }, children: t('meetingTitle') }),
               jsx('button', {
                 id: 'felix-meet-x',
-                title: 'Schließen (Esc)',
+                title: t('closeEsc'),
                 style: { ...btn(false), padding: '2px 8px' },
                 onClick: close,
                 children: '✕'
@@ -750,7 +748,7 @@ function MeetDialog() {
             children: [
               jsxs('label', {
                 children: [
-                  jsx('div', { style: label, children: 'Mikrofon' }),
+                  jsx('div', { style: label, children: t('microphone') }),
                   jsx('select', {
                     id: 'felix-meet-mic',
                     style: select,
@@ -758,13 +756,13 @@ function MeetDialog() {
                     onChange: (e) => $micId.set(e.target.value),
                     children: mics.length
                       ? mics.map((x) => jsx('option', { value: x.id, children: x.label }, x.id))
-                      : jsx('option', { value: '', children: '— keine Mikrofone gefunden —' })
+                      : jsx('option', { value: '', children: t('noMics') })
                   })
                 ]
               }),
               jsxs('label', {
                 children: [
-                  jsx('div', { style: label, children: 'Lautsprecher' }),
+                  jsx('div', { style: label, children: t('speaker') }),
                   jsx('select', {
                     id: 'felix-meet-spk',
                     style: select,
@@ -772,7 +770,7 @@ function MeetDialog() {
                     onChange: (e) => $spkId.set(e.target.value),
                     children: spks.length
                       ? spks.map((x) => jsx('option', { value: x.id, children: x.label }, x.id))
-                      : jsx('option', { value: '', children: '— keine Lautsprecher gefunden —' })
+                      : jsx('option', { value: '', children: t('noSpks') })
                   })
                 ]
               })
@@ -781,8 +779,8 @@ function MeetDialog() {
           jsxs('div', {
             style: actions,
             children: [
-              jsx('button', { id: 'felix-meet-cancel', style: btn(false), onClick: close, children: 'Abbrechen' }),
-              jsx('button', { id: 'felix-meet-start', style: btn(true), onClick: start, children: 'Start Meeting' })
+              jsx('button', { id: 'felix-meet-cancel', style: btn(false), onClick: close, children: t('cancel') }),
+              jsx('button', { id: 'felix-meet-start', style: btn(true), onClick: start, children: t('startMeeting') })
             ]
           })
         ]
@@ -868,7 +866,7 @@ function openFelixWorkspace() {
     }
     return true
   } catch (e) {
-    $voiceMsg.set('Fenster: ' + String(e && e.message ? e.message : e))
+    $voiceMsg.set(tr('winErr') + String(e && e.message ? e.message : e))
     return false
   }
 }
@@ -878,6 +876,7 @@ function openFelixWorkspace() {
 /* ------------------------------------------------------------------ */
 
 function SettingsPanel() {
+  const t = usePluginI18n(ID)
   const cfg = useValue($settings)
   const voices = useValue($voices)
   const msg = useValue($settingsMsg)
@@ -916,14 +915,14 @@ function SettingsPanel() {
       .rest('/settings', { method: 'PUT', body })
       .then((r) => {
         if (!r || !r.settings) {
-          $settingsMsg.set('Speichern fehlgeschlagen')
+          $settingsMsg.set(tr('saveFailed'))
           return
         }
         $settings.set(r.settings)
         if (body.avatar && body.avatar !== (prev.avatar || 'herman')) $avatarKey.set($avatarKey.get() + 1)
         $settingsMsg.set(r.voice_applied === false ? 'gespeichert · Stimme nicht übernommen: ' + (r.voice_error || '') : 'gespeichert ✓')
       })
-      .catch((e) => $settingsMsg.set('Fehler: ' + String(e && e.message ? e.message : e)))
+      .catch((e) => $settingsMsg.set(tr('errorPrefix') + String(e && e.message ? e.message : e)))
   }
 
   const sel = { fontSize: 12, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--ui-stroke-secondary)', background: 'transparent', color: 'inherit' }
@@ -938,7 +937,7 @@ function SettingsPanel() {
       jsxs('div', {
         style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' },
         children: [
-          jsx('span', { style: { fontWeight: 600 }, children: 'Einstellungen' }),
+          jsx('span', { style: { fontWeight: 600 }, children: t('settings') }),
           jsx('button', {
             id: 'felix-settings-close',
             style: { fontSize: 11, cursor: 'pointer' },
@@ -949,19 +948,19 @@ function SettingsPanel() {
       }),
       jsxs('label', {
         children: [
-          jsx('div', { style: lbl, children: 'Session (leer = aktive Session; sonst Session-ID pinnen)' }),
+          jsx('div', { style: lbl, children: t('sessionLabel') }),
           jsx('input', {
             id: 'felix-set-session',
             style: inp,
             value: fSession,
-            placeholder: 'z. B. 20261224_…',
+            placeholder: t('sessionPh'),
             onChange: (e) => $fSession.set(e.target.value)
           })
         ]
       }),
       jsxs('label', {
         children: [
-          jsx('div', { style: lbl, children: 'Avatar' }),
+          jsx('div', { style: lbl, children: t('avatar') }),
           jsx('select', {
             id: 'felix-set-avatar',
             style: sel,
@@ -970,14 +969,14 @@ function SettingsPanel() {
             children: [
               jsx('option', { value: 'herman', children: 'Herman' }),
               jsx('option', { value: 'hermine', children: 'Hermine' }),
-              jsx('option', { value: 'hermobot', children: 'Hermobot (Ladestation)' })
+              jsx('option', { value: 'hermobot', children: t('hermobotLabel') })
             ]
           })
         ]
       }),
       jsxs('label', {
         children: [
-          jsx('div', { style: lbl, children: 'Living-Mode nach … Sekunden Leerlauf (Standard 25)' }),
+          jsx('div', { style: lbl, children: t('livingIdle') }),
           jsx('input', {
             id: 'felix-set-living',
             type: 'number',
@@ -991,7 +990,7 @@ function SettingsPanel() {
       }),
       jsxs('label', {
         children: [
-          jsx('div', { style: lbl, children: `Stimme (aktuell: ${voices.current || cfg.voice || '—'})` }),
+          jsx('div', { style: lbl, children: t('voiceLabel', voices.current || cfg.voice || '—') }),
           jsx('input', {
             id: 'felix-set-voice',
             style: inp,
@@ -1115,6 +1114,7 @@ function updateItem(i, patch) {
 }
 
 function RoomEditor() {
+  const t = usePluginI18n(ID)
   const items = useValue($layout)
   const defs = useValue($modDefs)
   const sel = useValue($sel)
@@ -1161,10 +1161,10 @@ function RoomEditor() {
     pluginCtx
       .rest('/settings', { method: 'PUT', body: { layout: clean } })
       .then(() => {
-        $layoutMsg.set('gespeichert ✓')
+        $layoutMsg.set(tr('saved'))
         postScene({ t: 'layout', items: clean })
       })
-      .catch((e) => $layoutMsg.set('Speichern fehlgeschlagen: ' + String(e && e.message ? e.message : e)))
+      .catch((e) => $layoutMsg.set(tr('saveFailedPrefix') + String(e && e.message ? e.message : e)))
   }
 
   return jsxs('div', {
@@ -1173,7 +1173,7 @@ function RoomEditor() {
       jsxs('div', {
         style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 },
         children: [
-          jsx('span', { style: { fontWeight: 600 }, children: 'Raum einrichten' }),
+          jsx('span', { style: { fontWeight: 600 }, children: t('roomEditorTitle') }),
           jsx('button', {
             id: 'felix-edit-close',
             style: { fontSize: 11, cursor: 'pointer' },
@@ -1263,7 +1263,7 @@ function RoomEditor() {
               })
             ]
           })
-        : jsx('div', { style: { opacity: 0.7 }, children: 'Möbel antippen/anziehen zum Verschieben' }),
+        : jsx('div', { style: { opacity: 0.7 }, children: t('moveHint') }),
       jsxs('div', {
         style: { display: 'flex', gap: 6, alignItems: 'center' },
         children: [
@@ -1278,15 +1278,15 @@ function RoomEditor() {
               $sel.set(next.length - 1)
             },
             children: [
-              jsx('option', { value: '', children: 'Modul hinzufügen …' }),
+              jsx('option', { value: '', children: t('addModule') }),
               ...modKeys.map((k) => jsx('option', { value: k, children: k }, k))
             ]
           })
         ]
       }),
       issues.length
-        ? jsx('div', { style: { color: '#e5484d' }, children: `Konflikte: ${issues.length} (rot markiert) — Überlappung oder Wand` })
-        : jsx('div', { style: { opacity: 0.7 }, children: 'Keine Konflikte' }),
+        ? jsx('div', { style: { color: '#e5484d' }, children: t('conflicts', issues.length) })
+        : jsx('div', { style: { opacity: 0.7 }, children: t('noConflicts') }),
       jsxs('div', {
         style: { display: 'flex', gap: 6, alignItems: 'center', justifyContent: 'space-between' },
         children: [
@@ -1308,6 +1308,7 @@ function RoomEditor() {
 /* ------------------------------------------------------------------ */
 
 function AvatarPane() {
+  const t = usePluginI18n(ID)
   const meeting = useValue($meeting)
   const phase = useValue($phase)
   const chat = useValue($chat)
@@ -1407,7 +1408,7 @@ function AvatarPane() {
             children: [
               jsx('span', {
                 title: voiceMsg || '',
-                children: `Phase: ${phaseLabel(phase)}${meeting ? '' : ' · Meeting aus'}${voiceMsg ? ' · ' + voiceMsg.slice(0, 60) : ''}${sceneErr ? ' · ' + sceneErr : ''}`
+                children: `${t('phasePrefix')}${phaseLabel(phase)}${meeting ? '' : t('meetingOff')}${voiceMsg ? ' · ' + voiceMsg.slice(0, 60) : ''}${sceneErr ? ' · ' + sceneErr : ''}`
               }),
               jsxs('span', {
                 style: { display: 'inline-flex', gap: 6, flexWrap: 'wrap' },
@@ -1420,7 +1421,7 @@ function AvatarPane() {
                   }),
                   jsx('button', {
                     id: 'felix-window-close',
-                    title: 'Fenster schließen',
+                    title: t('closeWindow'),
                     style: { fontSize: 11, cursor: 'pointer' },
                     onClick: () => closeFelixWorkspace(),
                     children: '✕ Fenster'
@@ -1440,7 +1441,7 @@ function AvatarPane() {
                           $mutedUser.set(next)
                           if (next) abortRec()
                         },
-                        children: mutedUser ? '🔇 Mic aus' : '🎤 Mic an'
+                        children: mutedUser ? t('micOffBtn') : t('micOnBtn')
                       })
                     : jsx('button', {
                         id: 'felix-meet-start-pane',
@@ -1456,7 +1457,7 @@ function AvatarPane() {
                       $mutedAgent.set(next)
                       if (next) stopSpeech()
                     },
-                    children: mutedAgent ? '🔇 Agent stumm' : '🔊 Agent laut'
+                    children: mutedAgent ? t('agentOffBtn') : t('agentOnBtn')
                   }),
                   meeting
                     ? jsx('button', {
@@ -1483,7 +1484,7 @@ function AvatarPane() {
               opacity: away ? 0.55 : 1
             },
             children: chat.map((m, i) =>
-              jsx('div', { style: { opacity: m.dim || away ? 0.55 : 1 }, children: `${m.who === 'user' ? 'Du' : 'Agent'}: ${m.text}` }, i)
+              jsx('div', { style: { opacity: m.dim || away ? 0.55 : 1 }, children: `${m.who === 'user' ? t('you') : 'Agent'}: ${m.text}` }, i)
             )
           }),
           jsxs('div', {
@@ -1492,7 +1493,7 @@ function AvatarPane() {
               jsx('input', {
                 id: 'felix-meet-input',
                 value: draft,
-                placeholder: away ? 'Agent ist unterwegs …' : 'Nachricht schreiben …',
+                placeholder: away ? t('msgAway') : t('msgPlaceholder'),
                 onChange: (e) => $draft.set(e.target.value),
                 onKeyDown: (e) => {
                   if (e.key === 'Enter' && !e.shiftKey) send()
@@ -1507,7 +1508,7 @@ function AvatarPane() {
                   color: 'inherit'
                 }
               }),
-              jsx('button', { id: 'felix-meet-send', style: { fontSize: 12 }, onClick: send, children: 'Senden' })
+              jsx('button', { id: 'felix-meet-send', style: { fontSize: 12 }, onClick: send, children: t('send') })
             ]
           }),
           jsxs('div', {
@@ -1781,7 +1782,7 @@ function bindEvents(ctx) {
         .then((r) => postScene({ t: 'asset.reply', id: d.id, b64: r.b64 }, ev.source))
         .catch((e) => postScene({ t: 'asset.reply', id: d.id, error: String(e && e.message ? e.message : e) }, ev.source))
     } else if (d.t === 'scene.built') {
-      $sceneStatus.set('geladen')
+      $sceneStatus.set(tr('loaded'))
     } else if (d.t === 'scene.state') {
       $sceneInfo.set({
         station: String(d.station || ''),
@@ -1820,6 +1821,142 @@ export default {
   name: 'Meet Your Agent',
   register(ctx) {
     pluginCtx = ctx
+    tr = (k, ...a) => ctx.i18n.t(k, ...a)
+    /* plugin strings: en + de (app locale wins, then en) */
+    ctx.i18n.register({
+      en: {
+        building: 'building …',
+        errBootstrap: 'Empty bootstrap — backend does not deliver scene.html',
+        errBackend: 'Backend unreachable (/bootstrap): ',
+        errNoMic: 'No microphone access in this client',
+        micPrefix: 'Mic: ',
+        micOn: 'Mic on',
+        heard: 'heard: ',
+        sttErr: 'STT error: ',
+        ttsErr: 'TTS error: ',
+        unknown: 'unknown',
+        closeEsc: 'Close (Esc)',
+        microphone: 'Microphone',
+        noMics: '— no microphones found —',
+        speaker: 'Speaker',
+        noSpks: '— no speakers found —',
+        cancel: 'Cancel',
+        meetingTitle: 'Meeting',
+        startMeeting: 'Start Meeting',
+        winErr: 'Window: ',
+        saveFailed: 'Save failed',
+        errorPrefix: 'Error: ',
+        settings: 'Settings',
+        backToCamera: 'Back to camera',
+        sessionLabel: 'Session (empty = active session; otherwise pin a session id)',
+        sessionPh: 'e.g. 20261224_…',
+        avatar: 'Avatar',
+        hermobotLabel: 'Hermobot (charging dock)',
+        livingIdle: 'Living mode after … seconds idle (default 25)',
+        voiceLabel: (v) => `Voice (current: ${v})`,
+        save: 'Save',
+        roomEditOpen: 'Edit room (floor plan)',
+        settingsHint: 'STT/TTS: Hermes config (stt.* / tts.*), room layout via floor plan.',
+        saved: 'saved ✓',
+        saveFailedPrefix: 'Save failed: ',
+        roomEditorTitle: 'Edit room',
+        moveHint: 'Tap or drag furniture to move',
+        remove: 'Remove',
+        addModule: 'Add module …',
+        conflicts: (n) => `Conflicts: ${n} (marked red) — overlap or wall`,
+        noConflicts: 'No conflicts',
+        apply: 'Apply',
+        phaseIdle: 'ready',
+        phaseThinking: 'thinking …',
+        phaseWorking: 'working …',
+        phaseSpeaking: 'speaking',
+        phaseLiving: 'alone in the room',
+        phasePrefix: 'Phase: ',
+        meetingOff: ' · meeting off',
+        floorPlan: 'Floor plan',
+        closeWindow: 'Close window',
+        closeWindowBtn: '✕ Window',
+        startMeetingBtn: '▶ Start meeting',
+        stopMeetingBtn: '■ Stop',
+        micOnBtn: '🎤 Mic on',
+        micOffBtn: '🔇 Mic off',
+        agentOnBtn: '🔊 Agent on',
+        agentOffBtn: '🔇 Agent muted',
+        you: 'You',
+        send: 'Send',
+        msgAway: 'Agent is away …',
+        msgPlaceholder: 'Write a message …',
+        loaded: 'loaded',
+        palClose: 'Meet Your Agent: Close window',
+        palMeet: 'Meet Your Agent: Start meeting'
+      },
+      de: {
+        building: 'baut auf …',
+        errBootstrap: 'Bootstrap leer — Backend liefert scene.html nicht',
+        errBackend: 'Backend nicht erreichbar (/bootstrap): ',
+        errNoMic: 'Kein Mikrofon-Zugriff in diesem Client',
+        micPrefix: 'Mikro: ',
+        micOn: 'Mikro an',
+        heard: 'gehört: ',
+        sttErr: 'STT-Fehler: ',
+        ttsErr: 'TTS-Fehler: ',
+        unknown: 'unbekannt',
+        closeEsc: 'Schließen (Esc)',
+        microphone: 'Mikrofon',
+        noMics: '— keine Mikrofone gefunden —',
+        speaker: 'Lautsprecher',
+        noSpks: '— keine Lautsprecher gefunden —',
+        cancel: 'Abbrechen',
+        meetingTitle: 'Meeting',
+        startMeeting: 'Start Meeting',
+        winErr: 'Fenster: ',
+        saveFailed: 'Speichern fehlgeschlagen',
+        errorPrefix: 'Fehler: ',
+        settings: 'Einstellungen',
+        backToCamera: 'Zurück zur Kamera',
+        sessionLabel: 'Session (leer = aktive Session; sonst Session-ID pinnen)',
+        sessionPh: 'z. B. 20261224_…',
+        avatar: 'Avatar',
+        hermobotLabel: 'Hermobot (Ladestation)',
+        livingIdle: 'Living-Mode nach … Sekunden Leerlauf (Standard 25)',
+        voiceLabel: (v) => `Stimme (aktuell: ${v})`,
+        save: 'Speichern',
+        roomEditOpen: 'Raum einrichten (Grundriss)',
+        settingsHint: 'STT/TTS: Hermes-Config (stt.* / tts.*), Raum-Layout per Grundriss.',
+        saved: 'gespeichert ✓',
+        saveFailedPrefix: 'Speichern fehlgeschlagen: ',
+        roomEditorTitle: 'Raum einrichten',
+        moveHint: 'Möbel antippen/anziehen zum Verschieben',
+        remove: 'Entfernen',
+        addModule: 'Modul hinzufügen …',
+        conflicts: (n) => `Konflikte: ${n} (rot markiert) — Überlappung oder Wand`,
+        noConflicts: 'Keine Konflikte',
+        apply: 'Übernehmen',
+        phaseIdle: 'bereit',
+        phaseThinking: 'denkt nach …',
+        phaseWorking: 'arbeitet …',
+        phaseSpeaking: 'spricht',
+        phaseLiving: 'allein im Raum',
+        phasePrefix: 'Phase: ',
+        meetingOff: ' · Meeting aus',
+        floorPlan: 'Grundriss',
+        closeWindow: 'Fenster schließen',
+        closeWindowBtn: '✕ Fenster',
+        startMeetingBtn: '▶ Meeting starten',
+        stopMeetingBtn: '■ Beenden',
+        micOnBtn: '🎤 Mic an',
+        micOffBtn: '🔇 Mic aus',
+        agentOnBtn: '🔊 Agent laut',
+        agentOffBtn: '🔇 Agent stumm',
+        you: 'Du',
+        send: 'Senden',
+        msgAway: 'Agent ist unterwegs …',
+        msgPlaceholder: 'Nachricht schreiben …',
+        loaded: 'geladen',
+        palClose: 'Meet Your Agent: Fenster schließen',
+        palMeet: 'Meet Your Agent: Meeting starten'
+      }
+    })
     bindEvents(ctx)
     void loadBootstrap(ctx)
 
@@ -1847,7 +1984,7 @@ export default {
       area: PALETTE_AREA,
       data: {
         id: 'meet-your-agent.window.close',
-        label: 'Meet Your Agent: Fenster schließen',
+        label: tr('palClose'),
         keywords: ['meet', 'fenster', 'schließen', 'close', 'window', 'avatar'],
         run: () => closeFelixWorkspace()
       }
@@ -1858,7 +1995,7 @@ export default {
       area: PALETTE_AREA,
       data: {
         id: 'meet-your-agent.meet',
-        label: 'Meet Your Agent: Meeting starten',
+        label: tr('palMeet'),
         keywords: ['meet', 'agent', 'avatar', 'meeting'],
         run: () => {
           openFelixWorkspace()
