@@ -133,7 +133,13 @@ def _valid_voice(name: str) -> bool:
 async def _apply_hermes_voice(voice: str) -> tuple[bool, str]:
     """Persist the Hermes TTS voice for the configured provider via the CLI."""
     provider, entry = _hermes_tts_config()
-    key = f"tts.providers.{provider}.voice" if provider and entry else "tts.voice"
+    if provider and "voice_id" in entry and "voice" not in entry:
+        key = f"tts.{provider}.voice_id"
+    elif provider and entry:
+        # custom under tts.providers.<p>, built-in under tts.<p>
+        key = f"tts.providers.{provider}.voice" if _provider_is_custom(provider) else f"tts.{provider}.voice"
+    else:
+        key = "tts.voice"
     try:
         proc = await asyncio.create_subprocess_exec(
             "hermes",
@@ -523,7 +529,11 @@ async def tts_stream(payload: dict = Body(...)):
 # ---------------------------------------------------------------------------
 
 def _hermes_tts_config() -> tuple[str, dict]:
-    """(tts.provider, its tts.providers.<provider> entry) from config.yaml — no host literals."""
+    """(tts.provider, its settings entry) from config.yaml — no host literals.
+
+    Custom providers live under ``tts.providers.<provider>``; built-in providers
+    (openai, edge, elevenlabs, ...) live under ``tts.<provider>``.
+    """
     try:
         import yaml
 
@@ -534,7 +544,20 @@ def _hermes_tts_config() -> tuple[str, dict]:
     provider = str(tts.get("provider") or "")
     providers = tts.get("providers") or {}
     entry = providers.get(provider) if isinstance(providers, dict) else None
+    if not isinstance(entry, dict):
+        entry = tts.get(provider)
     return provider, (entry if isinstance(entry, dict) else {})
+
+
+def _provider_is_custom(provider: str) -> bool:
+    try:
+        import yaml
+
+        cfg = yaml.safe_load((_hermes_home() / "config.yaml").read_text(encoding="utf-8")) or {}
+        providers = (cfg.get("tts") or {}).get("providers") or {}
+        return isinstance(providers, dict) and isinstance(providers.get(provider), dict)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _current_hermes_voice() -> str:
@@ -601,6 +624,27 @@ async def voices() -> dict:
                     source = "voices_url"
         except Exception:  # noqa: BLE001
             available = []
+    if not available:
+        # OpenAI-compatible servers advertise per-model voice catalogs at /models
+        base = str(entry.get("base_url") or "").rstrip("/")
+        model = str(entry.get("model") or "")
+        if base.startswith(("http://", "https://")) and model:
+            try:
+                import httpx
+
+                async with httpx.AsyncClient(timeout=2.5) as client:
+                    r = await client.get(base + "/models")
+                    data = r.json()
+                rows = data.get("data") if isinstance(data, dict) else None
+                for row in rows or []:
+                    if isinstance(row, dict) and row.get("id") == model:
+                        vs = row.get("voices")
+                        if isinstance(vs, list):
+                            available = [str(v) for v in vs if str(v).strip()]
+                            source = "provider-models"
+                        break
+            except Exception:  # noqa: BLE001
+                available = []
     if not available and current:
         available = [current]
     return {
