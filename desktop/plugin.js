@@ -1,9 +1,9 @@
 /**
- * meet-your-agent — Hermes Desktop plugin (3D room, meeting, voice, living mode)
+ * hermes-nook — Hermes Desktop plugin (3D room, meeting, voice, living mode)
  *
  * Meeting-Flow:
- *   /meet (Plugin-Slash-Command, Python-Half) oder ⌘K "Meet Your Agent: Meeting"
- *   -> Broadcast-Event plugin.meet-your-agent.meet.open
+ *   /meet (Plugin-Slash-Command, Python-Half) oder ⌘K "Hermes Nook: Meeting"
+ *   -> Broadcast-Event plugin.hermes-nook.meet.open
  *   -> Dialog: Mikrofon / Lautsprecher / Start Meeting
  *   -> Pane (Webcam-Blick in den Raum) + Meeting-Overlay
  *
@@ -25,7 +25,7 @@ import {
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect } from 'react'
 
-const ID = 'meet-your-agent'
+const ID = 'hermes-nook'
 
 /* i18n: tr() is wired to ctx.i18n.t in register(); components use usePluginI18n(ID) */
 let tr = (k, ...a) => k
@@ -867,7 +867,7 @@ function MeetChip() {
     children: [
       jsx('button', {
         id: 'felix-meet-chip',
-        title: 'Meet Your Agent',
+        title: 'Hermes Nook',
         style: {
           padding: '2px 8px',
           fontSize: 11,
@@ -921,8 +921,8 @@ function openFelixWorkspace() {
   if (typeof host.openWorkspace !== 'function') return false
   try {
     if (!workspaceDisposer) {
-      workspaceDisposer = host.openWorkspace('meet-your-agent', {
-        title: 'Meet Your Agent',
+      workspaceDisposer = host.openWorkspace('hermes-nook', {
+        title: 'Hermes Nook',
         minWidth: 420,
         render: () => jsx(AvatarPane, {}),
         onClose: () => {
@@ -1832,7 +1832,7 @@ function bindEvents(ctx) {
   )
 
   disposers.push(
-    host.onEvent('plugin.meet-your-agent.meet.open', () => {
+    host.onEvent('plugin.hermes-nook.meet.open', () => {
       $meetOpen.set(true)
     })
   )
@@ -1893,7 +1893,7 @@ function bindEvents(ctx) {
 
 export default {
   id: ID,
-  name: 'Meet Your Agent',
+  name: 'Hermes Nook',
   register(ctx) {
     pluginCtx = ctx
     tr = (k, ...a) => ctx.i18n.t(k, ...a)
@@ -1963,8 +1963,8 @@ export default {
         msgAway: 'Agent is away …',
         msgPlaceholder: 'Write a message …',
         loaded: 'loaded',
-        palClose: 'Meet Your Agent: Close window',
-        palMeet: 'Meet Your Agent: Start meeting'
+        palClose: 'Hermes Nook: Close window',
+        palMeet: 'Hermes Nook: Start meeting'
       },
       de: {
         building: 'baut auf …',
@@ -2030,8 +2030,8 @@ export default {
         msgAway: 'Agent ist unterwegs …',
         msgPlaceholder: 'Nachricht schreiben …',
         loaded: 'geladen',
-        palClose: 'Meet Your Agent: Fenster schließen',
-        palMeet: 'Meet Your Agent: Meeting starten'
+        palClose: 'Hermes Nook: Fenster schließen',
+        palMeet: 'Hermes Nook: Meeting starten'
       }
     })
     bindEvents(ctx)
@@ -2044,7 +2044,7 @@ export default {
       ctx.register({
         id: 'pane',
         area: PANES_AREA,
-        title: 'Meet Your Agent',
+        title: 'Hermes Nook',
         data: { placement: 'right', width: '380px' },
         render: () => jsx(AvatarPane, {})
       })
@@ -2060,7 +2060,7 @@ export default {
       id: 'window-close',
       area: PALETTE_AREA,
       data: {
-        id: 'meet-your-agent.window.close',
+        id: 'hermes-nook.window.close',
         label: tr('palClose'),
         keywords: ['meet', 'fenster', 'schließen', 'close', 'window', 'avatar'],
         run: () => closeFelixWorkspace()
@@ -2071,7 +2071,7 @@ export default {
       id: 'meet',
       area: PALETTE_AREA,
       data: {
-        id: 'meet-your-agent.meet',
+        id: 'hermes-nook.meet',
         label: tr('palMeet'),
         keywords: ['meet', 'agent', 'avatar', 'meeting'],
         run: () => {

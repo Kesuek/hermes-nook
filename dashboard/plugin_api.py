@@ -1,7 +1,7 @@
-"""Backend for the `meet-your-agent` desktop plugin — runs inside the Hermes gateway.
+"""Backend for the `hermes-nook` desktop plugin — runs inside the Hermes gateway.
 
-Routes (mounted at /api/plugins/meet-your-agent):
-  GET  /settings      → durable plugin settings ($HERMES_HOME/plugin-data/meet-your-agent/settings.json)
+Routes (mounted at /api/plugins/hermes-nook):
+  GET  /settings      → durable plugin settings ($HERMES_HOME/plugin-data/hermes-nook/settings.json)
   PUT  /settings      → merge + save settings
   GET  /bootstrap     → { scene_html, modules, einrichtung, aktionen, settings } for the pane
   GET  /asset?name=X  → { name, b64 } — Wunschraum asset bytes (base64 JSON; the desktop ctx.rest is JSON-only)
@@ -26,7 +26,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 _router = APIRouter()
 
-PLUGIN_ID = "meet-your-agent"
+PLUGIN_ID = "hermes-nook"
 
 DEFAULTS: dict = {
     "room": "room-v2",

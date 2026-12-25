@@ -1,4 +1,4 @@
-# Meet Your Agent
+# Hermes Nook
 
 A 3D room for your agent inside the Hermes Desktop app: `/meet` opens a meeting with a webcam-like view into a furnished room, live chat transcript, STT/TTS through Hermes' configured speech stack, and an avatar that works at the desk, rummages in the cabinet, cooks, rests — and lives its own room when nobody is talking to it.
 
@@ -6,7 +6,7 @@ No extra service runs on the client: the desktop plugin half renders a Three.js 
 
 ## Features
 
-- **Meeting** (`/meet` or ⌘K "Meet Your Agent: Meeting"): mic/speaker pickers, start dialog, live transcript, speech input and spoken replies (sentence-pipelined TTS), typed replies while you are away are dimmed
+- **Meeting** (`/meet` or ⌘K "Hermes Nook: Meeting"): mic/speaker pickers, start dialog, live transcript, speech input and spoken replies (sentence-pipelined TTS), typed replies while you are away are dimmed
 - **3D room**: modular furniture placed from a layout; the same layout is editable in the plugin's floor-plan editor (drag, rotate, add/remove, collision check)
 - **Avatars**: Herman, Hermine, the droid Hermobot (charging dock) — plus any custom avatar dropped in as `assets/room/<Name>.glb`
 - **Shared animation sets**: avatars carry only mesh + skeleton + morph targets; clips come from `Animations-no-tail.glb` / `Animations-with-tail.glb`
@@ -18,12 +18,12 @@ No extra service runs on the client: the desktop plugin half renders a Three.js 
 ## Package layout
 
 ```
-meet-your-agent/
+hermes-nook/
 ├── plugin.yaml            manifest (kind: desktop)
-├── __init__.py            SDK plugin: /meet command -> plugin.meet-your-agent.meet.open
+├── __init__.py            SDK plugin: /meet command -> plugin.hermes-nook.meet.open
 ├── dashboard/
 │   ├── manifest.json      dashboard backend declaration
-│   └── plugin_api.py      FastAPI routes under /api/plugins/meet-your-agent
+│   └── plugin_api.py      FastAPI routes under /api/plugins/hermes-nook
 │                          (settings, bootstrap, asset, voices, stt, tts, tts-stream)
 ├── desktop/plugin.js      desktop half: workspace tab, dialog, audio, living mode, room editor
 ├── assets/
@@ -52,7 +52,7 @@ hermes plugins validate . --require-sdk
 python3 assets/rig/validate_avatar.py assets/room/Herman.glb
 ```
 
-Deploy: install the plugin folder from the Hermes plugins page (Desktop target) or copy it into `~/.hermes/plugins/meet-your-agent/`.
+Deploy: install the plugin folder from the Hermes plugins page (Desktop target) or copy it into `~/.hermes/plugins/hermes-nook/`.
 
 ## Assets & licensing
 

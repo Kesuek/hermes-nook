@@ -136,7 +136,7 @@ def anim_accs(j: dict) -> set[int]:
 def compact_only_anim_refs(j: dict, keep_accs: set[int]) -> dict:
     """Copy of j with ONLY animations kept (no meshes/skins), nodes reduced to anim targets."""
     out = {
-        "asset": {"version": "2.0", "generator": "meet-your-agent extract_anims.py"},
+        "asset": {"version": "2.0", "generator": "hermes-nook extract_anims.py"},
         "nodes": [],
         "animations": [],
         "accessors": [],
@@ -240,7 +240,7 @@ def main() -> int:
                     samps.append(ns)
                 animations.append({"name": an.get("name"), "channels": chans, "samplers": samps})
         out = {
-            "asset": {"version": "2.0", "generator": "meet-your-agent extract_anims.py"},
+            "asset": {"version": "2.0", "generator": "hermes-nook extract_anims.py"},
             "nodes": nodes,
             "animations": animations,
             "accessors": accessors,

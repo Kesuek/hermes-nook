@@ -50,7 +50,7 @@ for (const r of registrations) {
 console.log('registered:', registrations.map((r) => r.id).join(','), '| renders:', renders)
 
 // open meet dialog via event
-host.__emit('plugin.meet-your-agent.meet.open', {})
+host.__emit('plugin.hermes-nook.meet.open', {})
 for (const r of registrations) if (typeof r.render === 'function') walk(r.render())
 console.log('meet dialog open: ok')
 

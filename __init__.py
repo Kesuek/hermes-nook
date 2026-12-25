@@ -1,8 +1,8 @@
-"""meet-your-agent — Agent-Half (SDK).
+"""hermes-nook — Agent-Half (SDK).
 
 Registriert den /meet Slash-Command. Der Handler ist absichtlich winzig: er
 erzeugt kein UI im Backend, sondern schickt ein Event an die Desktop-Haelfte
-(plugin.meet-your-agent.meet.open), die den Dialog oeffnet.
+(plugin.hermes-nook.meet.open), die den Dialog oeffnet.
 """
 
 from __future__ import annotations
