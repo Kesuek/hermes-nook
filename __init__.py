@@ -1,8 +1,8 @@
-"""hermes-3d — Agent-Half (SDK).
+"""meet-your-agent — Agent-Half (SDK).
 
 Registriert den /meet Slash-Command. Der Handler ist absichtlich winzig: er
 erzeugt kein UI im Backend, sondern schickt ein Event an die Desktop-Haelfte
-(plugin.hermes-3d.meet.open), die den Dialog oeffnet.
+(plugin.meet-your-agent.meet.open), die den Dialog oeffnet.
 """
 
 from __future__ import annotations

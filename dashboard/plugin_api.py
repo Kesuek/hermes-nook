@@ -1,7 +1,7 @@
-"""Backend for the `hermes-3d` desktop plugin — runs inside the Hermes gateway.
+"""Backend for the `meet-your-agent` desktop plugin — runs inside the Hermes gateway.
 
-Routes (mounted at /api/plugins/hermes-3d):
-  GET  /settings      → durable plugin settings ($HERMES_HOME/plugin-data/hermes-3d/settings.json)
+Routes (mounted at /api/plugins/meet-your-agent):
+  GET  /settings      → durable plugin settings ($HERMES_HOME/plugin-data/meet-your-agent/settings.json)
   PUT  /settings      → merge + save settings
   GET  /bootstrap     → { scene_html, modules, einrichtung, aktionen, settings } for the pane
   GET  /asset?name=X  → { name, b64 } — Wunschraum asset bytes (base64 JSON; the desktop ctx.rest is JSON-only)
@@ -26,7 +26,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 _router = APIRouter()
 
-PLUGIN_ID = "hermes-3d"
+PLUGIN_ID = "meet-your-agent"
 
 DEFAULTS: dict = {
     "room": "room-v2",
