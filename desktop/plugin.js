@@ -151,7 +151,20 @@ async function loadBootstrap(ctx) {
     const ttsCfg = (b.settings && b.settings.tts) || {}
     if (ttsCfg.muted === true) $mutedAgent.set(true)
     if (ttsCfg.enabled === false) $mutedAgent.set(true)
-    $vendorJs.set(b.vendor_js || '')
+    let vendor = b.vendor_js || ''
+    if (!vendor) {
+      /* aeltere Bootstrap-Antwort ohne vendor_js: Bundle separat holen */
+      try {
+        const v = await ctx.rest('/vendor')
+        if (v && v.b64) {
+          const bin = atob(v.b64)
+          const bytes = new Uint8Array(bin.length)
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+          vendor = new TextDecoder().decode(bytes)
+        }
+      } catch {}
+    }
+    $vendorJs.set(vendor)
     $sceneHtml.set(b.scene_html)
   } catch (e) {
     $sceneErr.set(tr('errBackend') + String(e && e.message ? e.message : e))

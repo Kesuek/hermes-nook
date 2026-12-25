@@ -231,6 +231,15 @@ async def asset(name: str = Query(..., min_length=1, max_length=120)) -> dict:
     return {"name": name, "size": len(raw), "b64": base64.b64encode(raw).decode("ascii")}
 
 
+@_router.get("/vendor")
+async def vendor() -> dict:
+    """Bundled Three.js (base64) — fallback when /bootstrap did not carry vendor_js."""
+    path = _assets_dir() / "vendor" / "three.iife.min.js"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="vendor bundle fehlt")
+    return {"name": path.name, "b64": base64.b64encode(path.read_bytes()).decode("ascii")}
+
+
 @_router.get("/health")
 async def health() -> dict:
     return {"ok": True, "plugin": PLUGIN_ID}
