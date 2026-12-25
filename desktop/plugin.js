@@ -80,11 +80,9 @@ const $sel = atom(-1) // selected layout index
 const $layoutMsg = atom('')
 const $voiceMsg = atom('') // Mic/STT/TTS-Statusmeldung
 const $meetSession = atom('') // session id watched by the running meeting ('' = active follows)
-const $settings = atom({}) // backend settings (session pin, tts/stt flags, voice)
+const $settings = atom({}) // backend settings (session pin, tts/stt flags, room layout, avatar)
 const $settingsOpen = atom(false) // Einstellungen-Panel im Pane
 const $sceneInfo = atom({ station: '', walking: false, phase: '', loop: '', loopDur: 0 }) // letzte scene.state-Meldung
-const $voices = atom({ current: '', available: [], provider: '' })
-const $fVoice = atom('')
 const $settingsMsg = atom('')
 const $fSession = atom('')
 const $fAvatar = atom('herman')
@@ -963,8 +961,6 @@ function openFelixWorkspace() {
 function SettingsPanel() {
   const t = usePluginI18n(ID)
   const cfg = useValue($settings)
-  const voices = useValue($voices)
-  const fVoice = useValue($fVoice)
   const msg = useValue($settingsMsg)
   const fSession = useValue($fSession)
   const fAvatar = useValue($fAvatar)
@@ -976,22 +972,6 @@ function SettingsPanel() {
     $fSession.set(String(c.session || ''))
     $fAvatar.set(String(c.avatar || 'herman'))
     $fLiving.set(String(c.living_idle_seconds || 25))
-    pluginCtx
-      .rest('/voices')
-      .then((r) => {
-        if (r) {
-          const cur = String(r.current || '')
-          const avail = Array.isArray(r.available) ? r.available.filter(Boolean) : []
-          $voices.set({
-            current: cur,
-            provider: String(r.provider || ''),
-            available: avail.length ? avail : (cur ? [cur] : []),
-            error: String(r.error || '')
-          })
-          $fVoice.set(cur || (avail[0] || ''))
-        }
-      })
-      .catch(() => {})
   }, [])
 
   const save = () => {
@@ -1001,8 +981,6 @@ function SettingsPanel() {
       avatar: String($fAvatar.get() || 'herman'),
       living_idle_seconds: Math.max(5, Math.min(3600, Number($fLiving.get()) || 25))
     }
-    const v = String($fVoice.get() || '').trim()
-    if (v && v !== String(voices.current || '')) body.voice = v
     pluginCtx
       .rest('/settings', { method: 'PUT', body })
       .then((r) => {
@@ -1012,7 +990,7 @@ function SettingsPanel() {
         }
         $settings.set(r.settings)
         if (body.avatar && body.avatar !== (prev.avatar || 'herman')) $avatarKey.set($avatarKey.get() + 1)
-        $settingsMsg.set(r.voice_applied === false ? 'gespeichert · Stimme nicht übernommen: ' + (r.voice_error || '') : 'gespeichert ✓')
+        $settingsMsg.set('gespeichert ✓')
       })
       .catch((e) => $settingsMsg.set(tr('errorPrefix') + String(e && e.message ? e.message : e)))
   }
@@ -1078,21 +1056,6 @@ function SettingsPanel() {
             value: fLiving,
             onChange: (e) => $fLiving.set(e.target.value)
           })
-        ]
-      }),
-      jsxs('label', {
-        children: [
-          jsx('div', { style: lbl, children: t('voiceLabel', voices.current || '—') }),
-          jsx('select', {
-            id: 'felix-set-voice',
-            style: sel,
-            value: fVoice,
-            onChange: (e) => $fVoice.set(e.target.value),
-            children: Array.from(new Set([voices.current, ...(voices.available || []), fVoice].filter(Boolean))).map((v) =>
-              jsx('option', { value: v }, v === voices.current ? v + ' ' + t('voiceDefaultMark') : v)
-            )
-          }),
-          voices.error ? jsx('div', { style: { fontSize: 11, color: 'var(--ui-danger, #e66)' }, children: voices.error }) : null
         ]
       }),
       jsxs('div', {
@@ -1701,6 +1664,7 @@ function AvatarPane() {
                         onClick: () => {
                           $meeting.set(false)
                           stopMeetingAudio()
+                          closeFelixWorkspace()
                         },
                         children: '■ Beenden'
                       })
@@ -2151,8 +2115,6 @@ export default {
         avatar: 'Avatar',
         hermobotLabel: 'Hermobot (charging dock)',
         livingIdle: 'Living mode after … seconds idle (default 25)',
-        voiceLabel: (v) => `Voice (Hermes: ${v})`,
-    voiceDefaultMark: '(Hermes default)',
     chatEmpty: 'No messages yet — speak or type below.',
     anchorLegend: 'Dots = anchor points (line = facing), arrow = anchor side',
         save: 'Save',
@@ -2220,8 +2182,6 @@ export default {
         avatar: 'Avatar',
         hermobotLabel: 'Hermobot (Ladestation)',
         livingIdle: 'Living-Mode nach … Sekunden Leerlauf (Standard 25)',
-        voiceLabel: (v) => `Stimme (Hermes: ${v})`,
-    voiceDefaultMark: '(Hermes-Standard)',
     chatEmpty: 'Noch keine Nachrichten — sprich oder tippe unten.',
     anchorLegend: 'Punkte = Ankerpunkte (Linie = Blickrichtung), Pfeil = Anker-Seite',
         save: 'Speichern',

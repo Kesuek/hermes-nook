@@ -13,7 +13,7 @@ No extra service runs on the client: the desktop plugin half renders a Three.js 
 - **Furniture clips**: each furniture GLB carries its own animation; a clip named like the avatar clip plays in sync (e.g. `Rummage` opens the cabinet drawer while the avatar rummages)
 - **Fully offline**: Three.js 0.170 + GLTFLoader ship bundled in `assets/vendor/` (injected inline into the scene iframe), no CDN request at runtime
 - **Living mode**: after 25 s without session activity the avatar wanders (stations + random floor points), cooks longer, eats at the dining table, sleeps in bed or charges at the dock for hours; any session event brings it back to the desk
-- **Speech**: STT/TTS via the Hermes SDK (`services.media`), voice + session + avatar + room configurable in the settings panel
+- **Speech**: STT/TTS via the Hermes SDK (`services.media`) — the TTS voice comes from the Hermes Desktop config; session + avatar + room are configurable in the settings panel
 
 ## Package layout
 

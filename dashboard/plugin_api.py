@@ -100,6 +100,7 @@ def _load() -> dict:
         if isinstance(data, dict):
             merged = dict(DEFAULTS)
             merged.update(data)
+            merged.pop("voice", None)  # legacy: the TTS voice lives in the Hermes Desktop config
             return merged
     except FileNotFoundError:
         pass
@@ -120,64 +121,6 @@ async def get_settings() -> dict:
     return {"settings": _load()}
 
 
-def _tts_provider_meta() -> tuple[str, dict]:
-    """Provider *metadata* (provider name + its settings block) for the voice catalog.
-
-    Only used to locate the provider's voice catalog (``voices`` / ``voices_url`` /
-    ``base_url``+``model`` → ``/models``). The effective voice itself comes from the
-    SDK media service.
-    """
-    try:
-        import yaml
-
-        cfg = yaml.safe_load((_hermes_home() / "config.yaml").read_text(encoding="utf-8")) or {}
-    except Exception:  # noqa: BLE001
-        return "", {}
-    tts = cfg.get("tts") or {}
-    provider = str(tts.get("provider") or "")
-    providers = tts.get("providers") or {}
-    entry = providers.get(provider) if isinstance(providers, dict) else None
-    if not isinstance(entry, dict):
-        entry = tts.get(provider)
-    return provider, (entry if isinstance(entry, dict) else {})
-
-
-async def _apply_hermes_voice(voice: str) -> tuple[bool, str]:
-    """Write the TTS voice into Hermes' config (the SDK has no voice setter)."""
-    provider, entry = _tts_provider_meta()
-    try:
-        import yaml
-
-        cfg = yaml.safe_load((_hermes_home() / "config.yaml").read_text(encoding="utf-8")) or {}
-        providers = (cfg.get("tts") or {}).get("providers") or {}
-        custom = isinstance(providers, dict) and isinstance(providers.get(provider), dict)
-    except Exception:  # noqa: BLE001
-        custom = False
-    if provider and "voice_id" in entry and "voice" not in entry:
-        key = f"tts.{provider}.voice_id"
-    elif provider and (custom or entry):
-        key = f"tts.providers.{provider}.voice" if custom else f"tts.{provider}.voice"
-    else:
-        key = "tts.voice"
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "hermes", "config", "set", key, voice, "--force",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-        out, err = await asyncio.wait_for(proc.communicate(), 25)
-        if proc.returncode != 0:
-            return False, (err or out).decode(errors="replace").strip()[:200]
-        return True, ""
-    except Exception as exc:  # noqa: BLE001
-        return False, str(exc)
-
-
-def _valid_voice(name: str) -> bool:
-    import re
-
-    return bool(re.fullmatch(r"[A-Za-z0-9 _.-]{1,32}", name or ""))
-
-
 @_router.put("/settings")
 async def put_settings(payload: dict = Body(...)) -> dict:
     current = _load()
@@ -188,26 +131,9 @@ async def put_settings(payload: dict = Body(...)) -> dict:
             body.pop("layout", None)
         else:
             body["layout"] = cleaned
-    voice_ok = None
-    voice_err = ""
-    voice = body.get("voice")
-    if isinstance(voice, str) and voice.strip():
-        voice = voice.strip()
-        if not _valid_voice(voice):
-            raise HTTPException(status_code=400, detail="ungültiger Voice-Name")
-        voice_ok, voice_err = await _apply_hermes_voice(voice)
-        if voice_ok:
-            body["voice"] = voice
-        else:
-            body.pop("voice", None)
+    body.pop("voice", None)  # the TTS voice belongs to the Hermes Desktop config, not the room
     current.update(body)
-    saved = _save(current)
-    res: dict = {"settings": saved}
-    if voice_ok is not None:
-        res["voice_applied"] = voice_ok
-        if not voice_ok:
-            res["voice_error"] = voice_err
-    return res
+    return {"settings": _save(current)}
 
 
 @_router.get("/bootstrap")
@@ -614,88 +540,3 @@ async def tts_stream(payload: dict = Body(...)):
         media_type="application/octet-stream",
         headers={"X-Sample-Rate": str(first[1]), "Cache-Control": "no-store"},
     )
-
-
-# ---------------------------------------------------------------------------
-# Voices: the profile's effective TTS choices, read through the SDK media service
-
-@_router.get("/voices")
-async def voices() -> dict:
-    """Effective speech choices of this profile (Hermes' own TTS/STT settings).
-
-    Strictly SDK: ``services.media.settings()``. The plugin never parses
-    config.yaml and never writes TTS settings — whatever Hermes is configured
-    with (provider + voice, e.g. ``voice: felix``) is what the meeting uses.
-    """
-    speech: dict | None = None
-    provider = ""
-    current = ""
-    media = _sdk_media()
-    if media is not None:
-        try:
-            st = media.settings()
-            provider = str(st.synthesis_provider or "")
-            current = str(st.voice or "")
-            speech = {
-                "transcription_enabled": bool(st.transcription_enabled),
-                "transcription_provider": st.transcription_provider,
-                "language": st.language,
-                "synthesis_provider": provider,
-                "voice": current,
-                "wake_phrase": st.wake_phrase,
-            }
-        except Exception as exc:  # noqa: BLE001
-            return {"current": "", "provider": "", "available": [], "source": "sdk-error", "speech": None, "error": str(exc)[:200]}
-    # Voice catalog of the configured provider (current voice: SDK, above).
-    meta_provider, entry = _tts_provider_meta()
-    if not provider:
-        provider = meta_provider
-    available: list[str] = []
-    source = "sdk-media"
-    raw_list = entry.get("voices")
-    if isinstance(raw_list, list):
-        available = [str(v) for v in raw_list if str(v).strip()]
-        source = "provider-config"
-    elif isinstance(raw_list, str) and raw_list.strip():
-        available = [v.strip() for v in raw_list.split(",") if v.strip()]
-        source = "provider-config"
-    url = str(entry.get("voices_url") or "")
-    if url.startswith(("http://", "https://")) and not available:
-        try:
-            import httpx
-
-            async with httpx.AsyncClient(timeout=2.5) as client:
-                data = (await client.get(url)).json()
-            if isinstance(data, dict) and isinstance(data.get("voices"), list):
-                available = [str(v) for v in data["voices"] if str(v).strip()]
-                source = "voices_url"
-        except Exception:  # noqa: BLE001
-            available = []
-    if not available:
-        base = str(entry.get("base_url") or "").rstrip("/")
-        model = str(entry.get("model") or "")
-        if base.startswith(("http://", "https://")) and model:
-            try:
-                import httpx
-
-                async with httpx.AsyncClient(timeout=2.5) as client:
-                    data = (await client.get(base + "/models")).json()
-                rows = data.get("data") if isinstance(data, dict) else None
-                for row in rows or []:
-                    if isinstance(row, dict) and row.get("id") == model and isinstance(row.get("voices"), list):
-                        available = [str(v) for v in row["voices"] if str(v).strip()]
-                        source = "provider-models"
-                        break
-            except Exception:  # noqa: BLE001
-                available = []
-    if current and current not in available:
-        available = [current] + available
-    if not available and current:
-        available = [current]
-    return {
-        "current": current,
-        "provider": provider,
-        "available": available,
-        "source": source,
-        "speech": speech,
-    }
