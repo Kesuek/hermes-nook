@@ -57,24 +57,33 @@ def compact(j: dict, binc: bytes, keep_accs) -> tuple[dict, bytes]:
     bv_map: dict[int, int] = {}
     new_acc, new_bv = [], []
     new_bin = bytearray()
+    def map_bv(oldbv: int) -> int:
+        if oldbv not in bv_map:
+            bv = j["bufferViews"][oldbv]
+            start = bv.get("byteOffset", 0)
+            ln = bv["byteLength"]
+            off = len(new_bin)
+            new_bin.extend(binc[start : start + ln])
+            pad = (4 - len(new_bin) % 4) % 4
+            new_bin.extend(b"\0" * pad)
+            nbv = {k: v for k, v in bv.items() if k not in ("buffer", "byteOffset")}
+            nbv["buffer"] = 0
+            nbv["byteOffset"] = off
+            bv_map[oldbv] = len(new_bv)
+            new_bv.append(nbv)
+        return bv_map[oldbv]
+
     for old in keep:
-        a = dict(j["accessors"][old])
+        a = json.loads(json.dumps(j["accessors"][old]))
         if "bufferView" in a:
-            oldbv = a["bufferView"]
-            if oldbv not in bv_map:
-                bv = j["bufferViews"][oldbv]
-                start = bv.get("byteOffset", 0)
-                ln = bv["byteLength"]
-                off = len(new_bin)
-                new_bin += binc[start : start + ln]
-                pad = (4 - len(new_bin) % 4) % 4
-                new_bin += b"\0" * pad
-                nbv = {k: v for k, v in bv.items() if k not in ("buffer", "byteOffset")}
-                nbv["buffer"] = 0
-                nbv["byteOffset"] = off
-                bv_map[oldbv] = len(new_bv)
-                new_bv.append(nbv)
-            a["bufferView"] = bv_map[oldbv]
+            a["bufferView"] = map_bv(a["bufferView"])
+        # sparse accessors (morph-target deltas) reference extra bufferViews
+        sp = a.get("sparse")
+        if isinstance(sp, dict):
+            if isinstance(sp.get("indices"), dict) and "bufferView" in sp["indices"]:
+                sp["indices"]["bufferView"] = map_bv(sp["indices"]["bufferView"])
+            if isinstance(sp.get("values"), dict) and "bufferView" in sp["values"]:
+                sp["values"]["bufferView"] = map_bv(sp["values"]["bufferView"])
         acc_map[old] = len(new_acc)
         new_acc.append(a)
 
