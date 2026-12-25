@@ -1,0 +1,1140 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Meet Your Agent · Room</title>
+<style>
+  html,body{margin:0;height:100%;background:#0a0f16;overflow:hidden}
+  canvas{display:block;width:100%;height:100%}
+  #hint{position:fixed;left:10px;top:8px;font:11px system-ui;color:#4a6880;letter-spacing:.14em;
+    text-transform:uppercase;pointer-events:none;user-select:none}
+  #err{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);font:13px system-ui;color:#ff8a8a;
+    max-width:80vw;text-align:center;display:none}
+</style>
+</head>
+<body>
+<div id="hint">Meet Your Agent · Room</div>
+<div id="err"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+
+const DIRECT = new URLSearchParams(location.search).has('direct')
+const errEl = document.getElementById('err')
+function fail(msg) {
+  errEl.style.display = 'block'
+  errEl.textContent = String(msg)
+  try { window.parent.postMessage({ t: 'scene.error', message: String(msg) }, '*') } catch {}
+}
+window.addEventListener('error', (e) => fail(e.message || e.error || e))
+window.addEventListener('unhandledrejection', (e) => fail('REJ ' + (e.reason && e.reason.message ? e.reason.message : e.reason)))
+
+/* ------------------------------------------------------------------ */
+/* Asset transport: direct fetch (test) or postMessage to plugin parent */
+/* ------------------------------------------------------------------ */
+
+const pendingAsset = new Map()
+let assetSeq = 0
+
+function requestAsset(name) {
+  return new Promise((resolve, reject) => {
+    const id = ++assetSeq
+    pendingAsset.set(id, { resolve, reject })
+    window.parent.postMessage({ t: 'asset.request', id, name }, '*')
+  })
+}
+
+function b64ToArrayBuffer(b64) {
+  const bin = atob(b64)
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out.buffer
+}
+
+async function getAssetBytes(name) {
+  if (DIRECT) {
+    const r = await fetch('room/' + name)
+    if (!r.ok) throw new Error('asset fehlt: ' + name + ' (' + r.status + ')')
+    return await r.arrayBuffer()
+  }
+  return await requestAsset(name)
+}
+
+async function getJSON(name) {
+  if (DIRECT) {
+    const r = await fetch('room/' + name)
+    if (!r.ok) throw new Error('json fehlt: ' + name)
+    return await r.json()
+  }
+  const b = await getAssetBytes(name)
+  return JSON.parse(new TextDecoder().decode(b))
+}
+
+window.addEventListener('message', (ev) => {
+  const d = ev.data
+  if (!d || typeof d !== 'object') return
+  if (d.t === 'asset.reply') {
+    const p = pendingAsset.get(d.id)
+    if (!p) return
+    pendingAsset.delete(d.id)
+    if (d.error) p.reject(new Error(d.error))
+    else p.resolve(b64ToArrayBuffer(d.b64))
+  } else if (d.t === 'scene.init') {
+    if (state.built) return
+    build(d.modules, d.einrichtung, d.aktionen, d.avatar).catch(fail)
+  } else if (d.t === 'layout') {
+    if (state.built) applyLayout(d.items).catch(fail)
+  } else if (d.t === 'phase') {
+    setPhase(String(d.value || 'idle'))
+  } else if (d.t === 'cmd') {
+    runCmd(String(d.name || ''), d.value)
+  }
+})
+
+/* ------------------------------------------------------------------ */
+/* Renderer / scene / camera (Webcam-POV)                              */
+/* ------------------------------------------------------------------ */
+
+const renderer = new THREE.WebGLRenderer({ antialias: true })
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+renderer.setSize(innerWidth, innerHeight)
+renderer.toneMapping = THREE.ACESFilmicToneMapping
+renderer.toneMappingExposure = 1.05
+renderer.shadowMap.enabled = true
+renderer.shadowMap.type = THREE.PCFSoftShadowMap
+document.body.appendChild(renderer.domElement)
+
+const scene = new THREE.Scene()
+scene.background = new THREE.Color(0x0a0f16)
+
+const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.05, 100)
+camera.position.set(0, 1.27, 2.68)
+camera.lookAt(0, 1.02, -1.60)
+
+scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x1a1c22, 0.75))
+const key = new THREE.DirectionalLight(0xfff4e6, 1.1)
+key.position.set(1.5, 3.0, 2.2)
+key.castShadow = true
+key.shadow.mapSize.set(1024, 1024)
+key.shadow.camera.left = -3; key.shadow.camera.right = 3
+key.shadow.camera.top = 4; key.shadow.camera.bottom = -1
+scene.add(key)
+const glow = new THREE.PointLight(0xfff0d0, 0.9, 8, 2)
+glow.position.set(0, 2.5, -0.5)
+scene.add(glow)
+
+/* ------------------------------------------------------------------ */
+/* State                                                               */
+/* ------------------------------------------------------------------ */
+
+const state = {
+  phase: 'idle',
+  docked: false,
+  built: false,
+  errors: [],
+  anchors: {},
+  modules: [],
+  clips: [],
+  meshes: 0,
+  loop: '',
+  station: '',
+  walking: false,
+  nav: null
+}
+const moduleRoots = {}
+let moduleInstances = []
+let moduleAnims = [] // { key, mixer, actions } — Möbel-Clips (Schublade, Topf, Rohrpost …)
+let roomAnchors = {}
+const gltfCache = new Map()
+window.__scene = state
+
+let avatar = null
+let mixer = null
+let actions = {}
+let clipsRef = []
+let currentLoop = null
+let shapes = {}
+/* Tail naming contract: bones Schweif.00 .. Schweif.07 (glTF joints).
+   GLTFLoader sanitizes 'Schweif.07' -> 'Schweif07' — the regex matches both. */
+const TAIL_BONE_RE = /^Schweif\.?0\d$/
+let tailBones = []
+let tailBase = []
+let blinkNext = 2.0
+let blinkPhase = 0
+let blinkT = 0
+let talkT = 0
+let emote = null
+
+/* Emotes: kurze Gesichts-Ausdrücke (2,4 s), aus dem Behavior-Layer als
+   {t:'cmd', name:'emote', value:'smile'|'sad'|'angry'|'yawn'|'surprised'} */
+const EMOTES = {
+  smile: { Lächeln: 0.55 },
+  sad: { Traurig: 0.65 },
+  angry: { Wütend: 0.65 },
+  yawn: { Gaehnen: 0.85, 'Augen_weit': 0.15 },
+  surprised: { 'Augen_weit': 0.7, 'Braue hoch.L': 0.6, 'Braue hoch.R': 0.6 }
+}
+
+function clearEmote() {
+  if (!emote) return
+  for (const k of Object.keys(emote.shapes)) setShape(k, 0)
+  emote = null
+}
+
+function runEmote(name) {
+  const def = EMOTES[name]
+  if (!def) return
+  clearEmote()
+  for (const [k, v] of Object.entries(def)) setShape(k, v)
+  emote = { shapes: def, until: clock.elapsedTime + 2.4 }
+}
+const clock = new THREE.Clock()
+let started = false
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+const loader = new GLTFLoader()
+
+async function loadGLB(name) {
+  const buf = await getAssetBytes(name)
+  return await new Promise((res, rej) => loader.parse(buf, '', res, rej))
+}
+
+async function getGLB(name) {
+  if (!gltfCache.has(name)) gltfCache.set(name, await loadGLB(name))
+  return gltfCache.get(name)
+}
+
+function normLayout(src) {
+  let items = Array.isArray(src) ? src : (src && src.items) || []
+  items = items.slice()
+  /* Desk + chair are part of the meeting — add them when the layout lacks them (old Einrichtung.json). */
+  for (const extra of ['Desk', 'DeskChair']) {
+    if (items.some((x) => x.key === extra)) continue
+    const md = modulesData && modulesData[extra]
+    if (md && md.pos) items.push({ key: extra, x: md.pos[0], z: md.pos[2], yaw: md.yaw || 0 })
+  }
+  return items
+}
+
+async function applyLayout(src) {
+  for (const root of moduleInstances) scene.remove(root)
+  for (const ma of moduleAnims) {
+    try {
+      ma.mixer.stopAllAction()
+    } catch {}
+  }
+  moduleAnims = []
+  moduleInstances = []
+  for (const k of Object.keys(moduleRoots)) delete moduleRoots[k]
+  state.modules = []
+  obst.length = 0
+  state.anchors = { ...roomAnchors }
+  const items = normLayout(src)
+  for (const it of items) {
+    const data = modulesData[it.key]
+    if (!data) continue
+    const gltf = await getGLB(data.file)
+    const root = gltf.scene.clone(true)
+    root.position.set(it.x, 0, it.z)
+    root.rotation.y = ((it.yaw || 0) * Math.PI) / 180
+    root.updateWorldMatrix(true, true)
+    scene.add(root)
+    moduleInstances.push(root)
+    /* Möbel haben eigene Clips (Aktenschrank: Rummage = Schublade auf, Küche:
+       Cook, Rohrpost: TubeUse, Bett: Lie/Sleep/GetUp …) — eigener Mixer je
+       Instanz, synchron zum Avatar-Clip gespielt in syncModuleClips(). */
+    if (gltf.animations && gltf.animations.length) {
+      const mm = new THREE.AnimationMixer(root)
+      const acts = {}
+      for (const c of gltf.animations) acts[c.name] = mm.clipAction(c)
+      moduleAnims.push({ key: it.key, mixer: mm, actions: acts })
+    }
+    moduleRoots[it.key] = root
+    state.modules.push(it.key)
+    collectAnchors(it.key, root, data)
+    for (const b of data.boxes || []) addObstacleBox(it.key, root, b)
+  }
+  buildNav()
+  if (avatar && mixer) {
+    walker.active = false
+    state.walking = false
+    const a1 = state.anchors.A1
+    if (a1) {
+      avatar.position.set(a1.pos[0], a1.pos[1], a1.pos[2])
+      avatar.rotation.y = a1.yaw
+      state.station = 'desk'
+      playOnceThen('Sit', 'Relax')
+    } else {
+      state.station = ''
+    }
+    report()
+  }
+  try {
+    window.parent.postMessage({ t: 'layout.applied', modules: state.modules.length }, '*')
+  } catch {}
+}
+
+function setShape(name, v) {
+  const list = shapes[name]
+  if (!list) return
+  for (const it of list) {
+    if (it.m && it.i >= 0 && it.i < it.m.length) it.m[it.i] = v
+  }
+}
+
+function anchorWorld(root, a) {
+  const [x, y, z, yaw] = a
+  const pos = root.localToWorld(new THREE.Vector3(x, y, z))
+  const dir = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), (yaw || 0) * Math.PI / 180)
+  dir.transformDirection(root.matrixWorld)
+  return { pos, yaw: Math.atan2(dir.x, dir.z) }
+}
+
+function collectAnchors(modName, root, data) {
+  root.updateWorldMatrix(true, true)
+  for (const [id, a] of Object.entries(data.anchors || {})) {
+    const w = anchorWorld(root, a)
+    state.anchors[id] = { module: modName, pos: w.pos.toArray().map((v) => +v.toFixed(3)), yaw: +w.yaw.toFixed(3) }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Navigation: grid from Module.json boxes + A* + walker               */
+/* ------------------------------------------------------------------ */
+
+const NAV = { cell: 0.15, x0: -2.25, z0: -4.05, cols: 30, rows: 50 }
+const obst = []
+let navGrid = null
+
+function addObstacleBox(modName, root, b) {
+  const [cx, cy, cz, w, h, d] = b
+  if (cy + h / 2 < 0.2) return /* Teppich / Boden */
+  const m = root.matrixWorld
+  const pts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sz]) =>
+    new THREE.Vector3(cx + (sx * w) / 2, 0, cz + (sz * d) / 2).applyMatrix4(m)
+  )
+  const xs = pts.map((q) => q.x)
+  const zs = pts.map((q) => q.z)
+  obst.push({ module: modName, x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) })
+}
+
+/* Steht ein Anker (z. B. Fenster) in der Box eines FREMDEN Moduls? Dann hat
+   jemand Möbel davor/darauf gestellt -> Station ist deaktiviert. */
+function anchorBlockedByOther(anchor) {
+  const pos = anchor.pos
+  for (const o of obst) {
+    if (o.module === anchor.module) continue
+    if (pos[0] > o.x0 - 0.05 && pos[0] < o.x1 + 0.05 && pos[2] > o.z0 - 0.05 && pos[2] < o.z1 + 0.05) return true
+  }
+  return false
+}
+
+function buildNav() {
+  const pad = 0.24
+  const grid = new Uint8Array(NAV.cols * NAV.rows)
+  for (let r = 0; r < NAV.rows; r++) {
+    for (let c = 0; c < NAV.cols; c++) {
+      const x = NAV.x0 + (c + 0.5) * NAV.cell
+      const z = NAV.z0 + (r + 0.5) * NAV.cell
+      let blocked = 0
+      for (const o of obst) {
+        if (x > o.x0 - pad && x < o.x1 + pad && z > o.z0 - pad && z < o.z1 + pad) {
+          blocked = 1
+          break
+        }
+      }
+      grid[r * NAV.cols + c] = blocked
+    }
+  }
+  navGrid = grid
+  const blockedCount = grid.reduce((a, b) => a + b, 0)
+  state.nav = { cols: NAV.cols, rows: NAV.rows, blocked: blockedCount }
+  computeStationOk()
+}
+
+/* Erreichbarkeit: BFS-Komponente vom Schreibtisch aus; eine Station gilt als
+   erreichbar, wenn ihr Anker (oder eine freie Zelle bis 0,45 m daneben)
+   erreichbar ist. Zugestellte Anker (z. B. Fenster hinter Möbeln) fallen raus. */
+function computeStationOk() {
+  const out = {}
+  const desk = state.anchors && state.anchors.A1
+  if (!navGrid || !desk) {
+    for (const k of Object.keys(STATIONS)) out[k] = false
+    state.stationOk = out
+    return out
+  }
+  const comp = new Uint8Array(NAV.cols * NAV.rows)
+  const [sc, sr] = nearestFree(...cellOf(desk.pos[0], desk.pos[2]))
+  const start = cellIdx(sc, sr)
+  const q = [start]
+  comp[start] = 1
+  for (let h = 0; h < q.length; h++) {
+    const cur = q[h]
+    const cr = Math.floor(cur / NAV.cols)
+    const cc = cur % NAV.cols
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (!dr && !dc) continue
+        const nc = cc + dc
+        const nr = cr + dr
+        const ni = cellIdx(nc, nr)
+        if (ni < 0 || comp[ni] || navGrid[ni]) continue
+        if (dr && dc && (!cellFree(cc + dc, cr) || !cellFree(cc, cr + dr))) continue
+        comp[ni] = 1
+        q.push(ni)
+      }
+    }
+  }
+  for (const [name, def] of Object.entries(STATIONS)) {
+    if (def.requireClip && !actions[def.requireClip]) {
+      /* z. B. dock braucht Riva (Dock-Clips vorhanden) */
+      out[name] = false
+      continue
+    }
+    if (def.seats) {
+      /* Plaetze: mindestens ein Sitz-Anker vorhanden + erreichbar */
+      let ok = false
+      for (const sName of def.seats) {
+        const sa = state.anchors[sName]
+        if (!sa) continue
+        const [sc, sr] = cellOf(sa.pos[0], sa.pos[2])
+        const [nc, nr] = nearestFree(sc, sr, 6)
+        const gi = cellIdx(nc, nr)
+        if (gi >= 0 && comp[gi]) {
+          ok = true
+          break
+        }
+      }
+      out[name] = ok
+      continue
+    }
+    const a = state.anchors[def.anchor]
+    if (!a) {
+      out[name] = false
+      continue
+    }
+    if (anchorBlockedByOther(a)) {
+      out[name] = false
+      continue
+    }
+    const [gc, gr] = cellOf(a.pos[0], a.pos[2])
+    const [nc, nr] = nearestFree(gc, gr, 6)
+    const gi = cellIdx(nc, nr)
+    out[name] = gi >= 0 && !!comp[gi]
+  }
+  state.stationOk = out
+  return out
+}
+
+function cellIdx(c, r) {
+  if (c < 0 || r < 0 || c >= NAV.cols || r >= NAV.rows) return -1
+  return r * NAV.cols + c
+}
+function cellOf(x, z) {
+  const c = Math.floor((x - NAV.x0) / NAV.cell)
+  const r = Math.floor((z - NAV.z0) / NAV.cell)
+  return [Math.min(NAV.cols - 1, Math.max(0, c)), Math.min(NAV.rows - 1, Math.max(0, r))]
+}
+function cellFree(c, r) {
+  const i = cellIdx(c, r)
+  return i >= 0 && navGrid[i] === 0
+}
+function nearestFree(c, r, maxRing = 6) {
+  if (cellFree(c, r)) return [c, r]
+  for (let ring = 1; ring <= maxRing; ring++) {
+    for (let dr = -ring; dr <= ring; dr++) {
+      for (let dc = -ring; dc <= ring; dc++) {
+        if (Math.max(Math.abs(dc), Math.abs(dr)) !== ring) continue
+        if (cellFree(c + dc, r + dr)) return [c + dc, r + dr]
+      }
+    }
+  }
+  return [c, r]
+}
+function freeAt(x, z) {
+  const [c, r] = cellOf(x, z)
+  return cellFree(c, r)
+}
+function lineFree(x0, z0, x1, z1) {
+  const dist = Math.hypot(x1 - x0, z1 - z0)
+  const steps = Math.max(1, Math.ceil(dist / 0.08))
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps
+    if (!freeAt(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t)) return false
+  }
+  return true
+}
+
+function findPath(from, to) {
+  if (!navGrid) return [{ x: to.x, z: to.z }]
+  let [sc, sr] = nearestFree(...cellOf(from.x, from.z))
+  let [gc, gr] = nearestFree(...cellOf(to.x, to.z))
+  const start = cellIdx(sc, sr)
+  const goal = cellIdx(gc, gr)
+  if (start < 0 || goal < 0) return [{ x: to.x, z: to.z }]
+  const prev = new Int32Array(NAV.cols * NAV.rows).fill(-1)
+  const seen = new Uint8Array(NAV.cols * NAV.rows)
+  const q = [start]
+  seen[start] = 1
+  let head = 0
+  let found = false
+  while (head < q.length) {
+    const cur = q[head++]
+    if (cur === goal) {
+      found = true
+      break
+    }
+    const cr = Math.floor(cur / NAV.cols)
+    const cc = cur % NAV.cols
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (!dr && !dc) continue
+        const nc = cc + dc
+        const nr = cr + dr
+        const ni = cellIdx(nc, nr)
+        if (ni < 0 || seen[ni] || navGrid[ni]) continue
+        /* no diagonal corner cutting */
+        if (dr && dc && (!cellFree(cc + dc, cr) || !cellFree(cc, cr + dr))) continue
+        seen[ni] = 1
+        prev[ni] = cur
+        q.push(ni)
+      }
+    }
+  }
+  let cells = []
+  if (found) {
+    for (let i = goal; i !== -1 && i !== start; i = prev[i]) cells.push(i)
+    cells.push(start)
+    cells.reverse()
+  }
+  let pts = cells.map((i) => ({
+    x: NAV.x0 + ((i % NAV.cols) + 0.5) * NAV.cell,
+    z: NAV.z0 + (Math.floor(i / NAV.cols) + 0.5) * NAV.cell
+  }))
+  pts.unshift({ x: from.x, z: from.z })
+  pts.push({ x: to.x, z: to.z })
+  /* greedy line-of-sight simplification */
+  const out = []
+  let i = 0
+  while (i < pts.length - 1) {
+    let j = pts.length - 1
+    while (j > i + 1 && !lineFree(pts[i].x, pts[i].z, pts[j].x, pts[j].z)) j--
+    out.push(pts[j])
+    i = j
+  }
+  return out
+}
+
+const STATIONS = {
+  desk: { anchor: 'A1', enter: ['Sit'], loop: 'Relax' },
+  files: { anchor: 'A3', loop: 'Rummage' },
+  stove: { anchor: 'A5', loop: 'Cook' },
+  window: { anchor: 'A4', loop: 'LookOut' },
+  bed: { anchor: 'A2', enter: ['Lie'], loop: 'Sleep', exit: ['GetUp'] },
+  tube: { anchor: 'A9', loop: 'TubeUse' },
+  couch: { anchor: 'Links', enter: ['CouchSit'], loop: 'CouchIdle' },
+  /* Riva-Ladestation: rein rückwärts (DockEnter->DockIn), Batterie-Loop,
+     raus mit DockOut->DockExit. requireClip: nur mit Dock-Clips (Riva). */
+  /* Esstisch-Gruppe: 4 Plaetze (Anker L1/L2/R1/R2), Clip-Satz je Platz im Moebel */
+  dining: { seats: ['L1', 'L2', 'R1', 'R2'], enter: ['DiningSit'], loop: 'DiningIdle', exit: ['DiningUp'] },
+  dock: {
+    anchor: 'A10_Zugang',
+    enter: ['DockEnter', 'DockIn'],
+    loop: 'ChargeIdle',
+    exit: ['DockOut', 'DockExit'],
+    requireClip: 'DockEnter'
+  }
+}
+
+const walker = { path: [], idx: 0, station: '', active: false, speed: 1.15 }
+
+/* Wahlloses Umherwandern: zufällige freie, erreichbare Zelle im Raum. */
+function gotoRandomSpot() {
+  if (!navGrid || !avatar) return
+  for (let tries = 0; tries < 40; tries++) {
+    const c = 1 + Math.floor(Math.random() * (NAV.cols - 2))
+    const r = 1 + Math.floor(Math.random() * (NAV.rows - 2))
+    if (navGrid[r * NAV.cols + c]) continue
+    const x = NAV.x0 + (c + 0.5) * NAV.cell
+    const z = NAV.z0 + (r + 0.5) * NAV.cell
+    if (Math.hypot(x - avatar.position.x, z - avatar.position.z) < 0.8) continue
+    const path = findPath({ x: avatar.position.x, z: avatar.position.z }, { x, z })
+    if (path.length <= 1) continue
+    walker.path = path
+    walker.idx = 0
+    walker.station = 'roam'
+    walker.active = true
+    state.walking = true
+    state.station = ''
+    state.lastGo = { station: 'roam', ok: true }
+    playLoop('Walk')
+    report()
+    return
+  }
+  state.lastGo = { station: 'roam', ok: false, why: 'no-cell' }
+}
+
+/* Anker einer Station; bei Sitzplatz-Stationen (dining) wird ein Platz gewaehlt
+   (Anker L1/L2/R1/R2), gelaufen wird zum *_Start-Anker davor. */
+function stationAnchors(station) {
+  const def = STATIONS[station]
+  if (!def) return null
+  if (def.seats) {
+    const have = def.seats.filter((sName) => !!state.anchors[sName])
+    if (!have.length) return null
+    const reachable = have.filter((sName) => {
+      const sa = state.anchors[sName]
+      if (!sa) return false
+      if (state.stationOk && state.stationOk[station] === false) return false
+      return true
+    })
+    const pool = reachable.length ? reachable : have
+    const seat = pool[Math.floor(Math.random() * pool.length)]
+    state.diningSeat = seat
+    const seatA = state.anchors[seat]
+    return { seat, seatA, walkA: state.anchors[seat + '_Start'] || seatA }
+  }
+  const a = state.anchors[def.anchor]
+  return a ? { seatA: a, walkA: a } : null
+}
+
+function gotoStation(station) {
+  const def = STATIONS[station]
+  if (!def || !avatar) return
+  const pick = stationAnchors(station)
+  const a = pick && pick.walkA
+  if (!a) {
+    /* Modul nicht im Layout (z. B. Rohrpost/Couch im Basis-Raum) — still bleiben */
+    state.lastGo = { station, ok: false, why: 'anchor' }
+    return
+  }
+  if (state.stationOk && state.stationOk[station] === false) {
+    /* zugestellt / nicht erreichbar — Station ist deaktiviert */
+    state.lastGo = { station, ok: false, why: 'unreachable' }
+    return
+  }
+  state.lastGo = { station, ok: true }
+  if (walker.active && walker.station === station) return
+  if (!walker.active && state.station === station) return
+  const from = { x: avatar.position.x, z: avatar.position.z }
+  const to = { x: a.pos[0], z: a.pos[2] }
+  const path = findPath(from, to)
+  const beginWalk = () => {
+    walker.path = path
+    walker.idx = 0
+    walker.station = station
+    walker.active = true
+    state.walking = true
+    state.station = ''
+    playLoop('Walk')
+    report()
+  }
+  /* Exit-Clips (Bett: GetUp; Ladestation: DockOut+DockExit) vor dem Loslaufen.
+     walker.active bleibt hier FALSE — sonst läuft der alte Pfad weiter und der
+     Walker springt sofort an der Zielstation an. */
+  const curDef = STATIONS[state.station] || {}
+  const exits = (curDef.exit || []).filter((n) => !!actions[n])
+  if (state.station && exits.length) {
+    state.station = ''
+    walker.station = station
+    state.walking = true
+    report()
+    playOnceThenChain(exits, null, beginWalk)
+    return
+  }
+  beginWalk()
+}
+
+function arriveStation() {
+  const station = walker.station
+  walker.active = false
+  walker.path = []
+  walker.idx = 0
+  state.walking = false
+  if (station === 'roam') {
+    /* freier Punkt im Raum (wahlloses Umherwandern im Living-Mode) */
+    state.station = 'roam'
+    playLoop('Ponder')
+    report()
+    return
+  }
+  const def = STATIONS[station] || {}
+  const a = def.seats
+    ? state.anchors[state.diningSeat] || null
+    : def.anchor
+      ? state.anchors[def.anchor]
+      : null
+  if (a) {
+    avatar.position.set(a.pos[0], a.pos[1], a.pos[2])
+    avatar.rotation.y = a.yaw
+  }
+  state.station = station
+  if (station === 'desk') {
+    const wantType = state.phase === 'thinking' || state.phase === 'working'
+    playOnceThen('Sit', wantType ? 'Type' : 'Relax')
+  } else if (def.enter && def.enter.length > 1) {
+    playOnceThenChain(def.enter, def.loop)
+  } else if (def.enter && def.enter.length) {
+    playOnceThen(def.enter[0], def.loop)
+  } else {
+    playLoop(def.loop)
+  }
+  report()
+  if (station !== 'desk') applyPhaseAction()
+}
+
+function clipDur(name) {
+  const a = actions[name]
+  return a && a._clip ? +a._clip.duration.toFixed(2) : 0
+}
+
+function report() {
+  try {
+    window.parent.postMessage(
+      { t: 'scene.state', station: state.station, walking: state.walking, phase: state.phase, loop: state.loop, loopDur: state.loopDur || 0 },
+      '*'
+    )
+  } catch {}
+}
+
+function stepWalker(dt) {
+  if (!walker.active || !walker.path.length) return
+  let remaining = walker.speed * dt
+  while (remaining > 0 && walker.idx < walker.path.length) {
+    const p = walker.path[walker.idx]
+    const dx = p.x - avatar.position.x
+    const dz = p.z - avatar.position.z
+    const d = Math.hypot(dx, dz)
+    if (d < 0.02) {
+      walker.idx++
+      continue
+    }
+    const s = Math.min(d, remaining)
+    avatar.position.x += (dx / d) * s
+    avatar.position.z += (dz / d) * s
+    remaining -= s
+    const want = Math.atan2(dx, dz)
+    let dy = want - avatar.rotation.y
+    while (dy > Math.PI) dy -= Math.PI * 2
+    while (dy < -Math.PI) dy += Math.PI * 2
+    avatar.rotation.y += dy * Math.min(1, dt * 10)
+    if (s < d) break
+    walker.idx++
+  }
+  if (walker.idx >= walker.path.length) arriveStation()
+}
+
+/* ------------------------------------------------------------------ */
+/* Build                                                               */
+/* ------------------------------------------------------------------ */
+
+let modulesData = null
+
+async function build(modules, einrichtung, aktionen, avatarName) {
+  modulesData = modules
+
+  /* room shell + lights */
+  const room = await loadGLB('Room.glb')
+  scene.add(room.scene)
+  state.anchors = {}
+  collectAnchors('Room', room.scene, modules.Room || {})
+  roomAnchors = { ...state.anchors }
+  const light = await loadGLB('Light.glb')
+  scene.add(light.scene)
+
+  /* modules from the layout (einrichtung.items or item list) */
+  await applyLayout(einrichtung)
+
+  /* avatar (Herman default; any other [A-Za-z0-9_-]+ name loads <Name>.glb) */
+  const AVATAR_FILES = { herman: 'Herman.glb', hermine: 'Hermine.glb', hermobot: 'Hermobot.glb' }
+  /* Unbekannter Name = eigener Avatar: assets/wunschraum/<Name>.glb (Skill avatar-builder) */
+  const avatarFile =
+    AVATAR_FILES[avatarName] ||
+    (/^[A-Za-z0-9_-]{1,64}$/.test(String(avatarName || '')) ? String(avatarName) + '.glb' : 'Herman.glb')
+  let g
+  try {
+    g = await loadGLB(avatarFile)
+  } catch (e) {
+    fail('Avatar ' + avatarFile + ': ' + (e && e.message ? e.message : e))
+    g = await loadGLB('Herman.glb')
+  }
+  state.avatar = avatarName || 'herman'
+  avatar = g.scene
+  scene.add(avatar)
+  const a1 = state.anchors.A1 || { pos: [0, 0, 1.76], yaw: 0 }
+  avatar.position.set(a1.pos[0], a1.pos[1], a1.pos[2])
+  avatar.rotation.y = a1.yaw
+  avatar.updateWorldMatrix(true, true)
+
+  /* clip registry: bevorzugt die Clips im Avatar-GLB, sonst das gemeinsame Set
+     (Animations-with-tail.glb / Animations-no-tail.glb — je nach Rig). */
+  let clips = g.animations || []
+  if (!clips.length) {
+    let hasTail = false
+    avatar.traverse((o) => {
+      if (o.isBone && TAIL_BONE_RE.test(o.name)) hasTail = true
+    })
+    const animFile = hasTail ? 'Animations-with-tail.glb' : 'Animations-no-tail.glb'
+    try {
+      const ag = await loadGLB(animFile)
+      clips = ag.animations || []
+      state.animSet = animFile
+    } catch (e) {
+      fail('Animations-Set ' + animFile + ': ' + (e && e.message ? e.message : e))
+    }
+  }
+  clipsRef = clips
+  state.clips = clips.map((c) => c.name)
+  mixer = new THREE.AnimationMixer(avatar)
+  for (const c of clips) actions[c.name] = mixer.clipAction(c)
+
+  /* morph shapes */
+  avatar.traverse((o) => {
+    if (o.isMesh) {
+      state.meshes++
+      o.castShadow = true
+      o.receiveShadow = true
+      if (o.morphTargetDictionary && o.morphTargetInfluences) {
+        for (const [k, idx] of Object.entries(o.morphTargetDictionary)) {
+          ;(shapes[k] || (shapes[k] = [])).push({ m: o.morphTargetInfluences, i: idx })
+        }
+  state.shapeNames = Object.keys(shapes)
+  state.debugShape = (n) => {
+    const l = shapes[n]
+    return l ? Math.max(...l.map((x) => x.m[x.i] || 0)) : null
+  }
+  state.debugBlink = () => ({ phase: blinkPhase, next: blinkNext, t: blinkT })
+  state.debugTail = () => tailBones.map((b) => +b.quaternion.w.toFixed(3))
+  state.debugArrive = (station) => {
+    walker.station = station
+    walker.active = true
+    walker.path = []
+    arriveStation()
+  }
+  state.debugTimeScale = (x) => {
+    if (mixer) mixer.timeScale = x
+  }
+  state.debugModules = () =>
+    moduleAnims.map((ma) => ({
+      key: ma.key,
+      running: Object.entries(ma.actions)
+        .filter(([, a]) => a.isRunning())
+        .map(([n]) => n),
+      time: +Math.max(0, ...Object.values(ma.actions).map((a) => a.time || 0)).toFixed(2)
+    }))
+      }
+    }
+  })
+
+  /* tail bones (procedural secondary motion) */
+  avatar.traverse((o) => {
+    if (o.isBone && TAIL_BONE_RE.test(o.name)) tailBones.push(o)
+  })
+  tailBones.sort((a, b) => a.name.localeCompare(b.name))
+  tailBase = tailBones.map((b) => b.quaternion.clone())
+
+  buildNav()
+
+  /* start: sit, then relax */
+  state.station = 'desk'
+  playOnceThen('Sit', 'Relax')
+
+  state.built = true
+  window.parent.postMessage({ t: 'scene.built', stats: { clips: state.clips.length, meshes: state.meshes, anchors: Object.keys(state.anchors) } }, '*')
+  started = true
+}
+
+/* ------------------------------------------------------------------ */
+/* Animation control                                                   */
+/* ------------------------------------------------------------------ */
+
+let pendingOnce = null
+
+function cancelPendingOnce() {
+  if (!pendingOnce) return
+  try {
+    mixer.removeEventListener('finished', pendingOnce.onFin)
+    pendingOnce.action.stop()
+  } catch {}
+  pendingOnce = null
+}
+
+/* Möbel-Clip zum aktuellen Avatar-Clip: gleicher Name → mitspielen, alle
+   anderen Möbel-Clips ausblenden (Schublade geht auf, wenn Felix rumkramt). */
+function syncModuleClips(name, loop) {
+  /* Sitzplatz-Clips der DiningGroup heissen DiningSit_L1 … -> Suffix des gewaehlten Platzes */
+  const seat = state.station === 'dining' && state.diningSeat ? state.diningSeat : ''
+  const names = seat ? [name + '_' + seat, name] : [name]
+  for (const ma of moduleAnims) {
+    for (const [cn, act] of Object.entries(ma.actions)) {
+      if (names.includes(cn)) {
+        act.reset()
+        act.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1)
+        act.clampWhenFinished = !loop
+        act.fadeIn(0.15).play()
+      } else if (act.isRunning() || act.enabled) {
+        act.fadeOut(0.15)
+      }
+    }
+  }
+}
+
+function playLoop(name) {
+  if (!actions[name]) return
+  if (currentLoop === name && !pendingOnce) return
+  cancelPendingOnce()
+  if (currentLoop && actions[currentLoop]) actions[currentLoop].stop()
+  const a = actions[name]
+  a.reset()
+  a.setLoop(THREE.LoopRepeat, Infinity)
+  a.play()
+  currentLoop = name
+  state.loop = name
+  state.loopDur = clipDur(name)
+  state.docked = name === 'ChargeIdle'
+  if (state.docked) {
+    /* Laden: externe Gesichts-/Lippenregler aus, Monitor-Clip übernimmt */
+    clearEmote()
+    for (const k of ['Mund_A', 'Mund_O', 'Mund_E', 'Mund_I', 'Mund_U', 'Blinzeln.L', 'Blinzeln.R', 'Lächeln', 'Braue_runter', 'Braue hoch.L', 'Braue hoch.R']) setShape(k, 0)
+  }
+  syncModuleClips(name, true)
+  report()
+}
+
+function playOnceThen(name, after, afterFn) {
+  const a = actions[name]
+  if (!a) {
+    if (afterFn) afterFn()
+    else playLoop(after)
+    return
+  }
+  cancelPendingOnce()
+  if (currentLoop && actions[currentLoop]) actions[currentLoop].stop()
+  currentLoop = null
+  a.reset()
+  a.setLoop(THREE.LoopOnce, 1)
+  a.clampWhenFinished = true
+  a.play()
+  state.loop = name
+  state.loopDur = clipDur(name)
+  syncModuleClips(name, false)
+  report()
+  const onFin = (e) => {
+    if (e.action !== a) return
+    mixer.removeEventListener('finished', onFin)
+    pendingOnce = null
+    a.stop()
+    if (afterFn) afterFn()
+    else playLoop(after)
+  }
+  pendingOnce = { action: a, onFin }
+  mixer.addEventListener('finished', onFin)
+}
+
+/* Mehrere Once-Clips hintereinander, danach (optional) afterFn oder Loop. */
+function playOnceThenChain(names, after, afterFn) {
+  const list = (names || []).filter((n) => !!actions[n])
+  if (!list.length) {
+    if (afterFn) afterFn()
+    else if (after) playLoop(after)
+    return
+  }
+  if (list.length === 1) {
+    playOnceThen(list[0], after, afterFn)
+    return
+  }
+  const [first, ...rest] = list
+  playOnceThen(first, null, () => playOnceThenChain(rest, after, afterFn))
+}
+
+function runCmd(name, value) {
+  if (name === 'wave') {
+    const clip = THREE.AnimationClip.findByName(mixerRootClips(), 'WaveArm')
+    if (!clip) return
+    const c = clip.clone()
+    THREE.AnimationUtils.makeClipAdditive(c)
+    const a = mixer.clipAction(c)
+    a.setLoop(THREE.LoopOnce, 1)
+    a.clampWhenFinished = true
+    a.reset()
+    a.play()
+  } else if (name === 'phase') {
+    setPhase(String(value || 'idle'))
+  } else if (name === 'emote') {
+    runEmote(String(value || ''))
+  } else if (name === 'go') {
+    if (String(value || '') === 'roam') gotoRandomSpot()
+    else gotoStation(String(value || 'desk'))
+  } else if (name === 'eat') {
+    /* DiningEat einmal (mit Platz-Suffix im Moebel), danach zurueck in DiningIdle */
+    if (state.station === 'dining' && actions['DiningEat']) playOnceThen('DiningEat', 'DiningIdle')
+  } else if (name === 'avatar') {
+    if (avatar) avatar.visible = !(value === false || value === 'false' || value === 0 || value === '0')
+  } else if (name === 'cam') {
+    if (value && typeof value === 'object') {
+      if (Array.isArray(value.pos)) camera.position.set(value.pos[0], value.pos[1], value.pos[2])
+      if (Array.isArray(value.look)) camera.lookAt(value.look[0], value.look[1], value.look[2])
+      if (typeof value.fov === 'number') {
+        camera.fov = value.fov
+        camera.updateProjectionMatrix()
+      }
+    }
+  }
+}
+
+function mixerRootClips() { return clipsRef }
+
+function applyPhaseAction() {
+  if (!state.built || !mixer) return
+  if (walker.active) return
+  /* Nur zum Sprechen MUSS er am Schreibtisch sitzen; Denken/Arbeiten darf
+     auch am Aktenschrank (Rummage), in der Küche (Cook) usw. stattfinden. */
+  if (state.phase === 'speaking' && state.station !== 'desk') {
+    gotoStation('desk')
+    return
+  }
+  if (state.station === 'desk') {
+    if (state.phase === 'thinking' || state.phase === 'working') playLoop('Type')
+    else playLoop('Relax')
+  }
+}
+
+function setPhase(p) {
+  state.phase = p
+  if (!state.built || !mixer) return
+  applyPhaseAction()
+  /* mimik base */
+  if (p === 'thinking') {
+    setShape('Braue_runter', 0.35)
+    setShape('Braue hoch.L', 0.1)
+    setShape('Braue hoch.R', 0.1)
+  } else {
+    setShape('Braue_runter', 0)
+    setShape('Braue hoch.L', 0)
+    setShape('Braue hoch.R', 0)
+  }
+  if (p === 'speaking') setShape('Lächeln', 0.25)
+  else setShape('Lächeln', 0)
+}
+
+/* ------------------------------------------------------------------ */
+/* Per-frame procedural layers                                         */
+/* ------------------------------------------------------------------ */
+
+const AXIS_X = new THREE.Vector3(1, 0, 0)
+const _q = new THREE.Quaternion()
+
+function updateTail(t, speed) {
+  /* Basis-Pose ist der Ruhezustand (Bind). Jeden Frame: base * Offset — vorher
+     wurde auf den Frame-Wert MULTIPLIZIERT (ohne Reset) und die meisten Clips
+     animieren die Schweif-Knochen gar nicht, d. h. die Rotation driftete endlos. */
+  if (!tailBones.length || tailBones.length !== tailBase.length) return
+  for (let i = 0; i < tailBones.length; i++) {
+    const amp = 0.035 + 0.012 * i
+    const ang = Math.sin(t * 1.7 + i * 0.55) * amp * (0.6 + speed)
+    _q.setFromAxisAngle(AXIS_X, ang)
+    tailBones[i].quaternion.copy(tailBase[i]).multiply(_q)
+  }
+}
+
+function updateBlink(dt) {
+  if (blinkPhase === 0) {
+    blinkNext -= dt
+    if (blinkNext <= 0) {
+      blinkPhase = 1
+      blinkT = 0
+      blinkNext = 2.2 + Math.random() * 3.2
+    }
+  } else {
+    blinkT += dt
+    const p = Math.min(1, blinkT / 0.16)
+    const v = Math.sin(p * Math.PI)
+    setShape('Blinzeln.L', v)
+    setShape('Blinzeln.R', v)
+    if (p >= 1) {
+      blinkPhase = 0
+      setShape('Blinzeln.L', 0)
+      setShape('Blinzeln.R', 0)
+    }
+  }
+}
+
+function updateTalk(dt) {
+  if (state.phase !== 'speaking') {
+    setShape('Mund_A', 0)
+    setShape('Mund_O', 0)
+    return
+  }
+  talkT += dt
+  const syl = 0.5 + 0.5 * Math.sin(talkT * 13.0)
+  const env = 0.55 + 0.45 * Math.sin(talkT * 2.3 + 0.7)
+  const a = Math.max(0, syl * env) * 0.6
+  setShape('Mund_A', a)
+  setShape('Mund_O', a * 0.35)
+  setShape('Mund_E', 0)
+}
+
+/* ------------------------------------------------------------------ */
+/* Loop                                                                */
+/* ------------------------------------------------------------------ */
+
+function tick() {
+  requestAnimationFrame(tick)
+  const dt = Math.min(clock.getDelta(), 0.05)
+  const t = clock.elapsedTime
+  if (mixer) mixer.update(dt)
+  for (const ma of moduleAnims) ma.mixer.update(dt)
+  if (state.built) stepWalker(dt)
+  updateTail(t, state.walking ? 1.5 : state.phase === 'speaking' ? 1.0 : 0.45)
+  if (emote && t >= emote.until) clearEmote()
+  if (!state.docked) {
+    updateBlink(dt)
+    updateTalk(dt)
+  }
+  renderer.render(scene, camera)
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight
+  camera.updateProjectionMatrix()
+  renderer.setSize(innerWidth, innerHeight)
+})
+
+tick()
+
+/* ------------------------------------------------------------------ */
+/* Boot                                                                */
+/* ------------------------------------------------------------------ */
+
+async function bootDirect() {
+  const [modules, einrichtung, aktionen] = await Promise.all([
+    getJSON('Module.json'),
+    getJSON('Layout.json'),
+    getJSON('Actions.json')
+  ])
+  const av = new URLSearchParams(location.search).get('avatar') || 'herman'
+  await build(modules, einrichtung, aktionen, av)
+}
+
+if (DIRECT) {
+  bootDirect().catch(fail)
+} else {
+  window.parent.postMessage({ t: 'scene.ready' }, '*')
+}
+</script>
+</body>
+</html>

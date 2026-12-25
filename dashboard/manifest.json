@@ -1,0 +1,5 @@
+{
+  "name": "meet-your-agent",
+  "api": "plugin_api.py",
+  "version": "0.1.0"
+}

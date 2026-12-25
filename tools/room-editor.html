@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Felix · Raum-Editor (Grundriss)</title>
+<style>
+  :root { color-scheme: light dark; }
+  html,body { margin:0; padding:0; background:transparent; }
+  body { font-family: ui-sans-serif, system-ui, 'Segoe UI', sans-serif; font-size: 13px;
+         color: var(--foreground, #d8e6f2); }
+  .wrap { display:flex; gap:14px; align-items:flex-start; padding:12px; flex-wrap:wrap; }
+  .plancol { flex: 1 1 320px; max-width: 520px; }
+  .side { flex: 1 1 220px; display:flex; flex-direction:column; gap:10px; min-width: 200px; }
+  h1 { font-size: 14px; margin: 0 0 8px; font-weight: 600; letter-spacing: .02em; }
+  svg { width:100%; height:auto; display:block; border:1px solid var(--border, #2a3a4a); border-radius:10px;
+        background: var(--card, #0d141d); touch-action:none; user-select:none; }
+  .row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  button, select { font: inherit; font-size: 12px; padding: 5px 10px; border-radius: 8px;
+        border: 1px solid var(--border, #2a3a4a); background: var(--card, #0d141d);
+        color: var(--foreground, #d8e6f2); cursor: pointer; }
+  button:hover { border-color: var(--accent, #22d3ee); }
+  button:disabled { opacity: .4; cursor: default; }
+  .hint { color: var(--muted-foreground, #6b8296); font-size: 11px; line-height: 1.6; }
+  .sel { font-weight: 600; }
+  .bad { color: #e5484d; }
+  .ok { color: #2eb872; }
+  textarea { width: 100%; height: 120px; font: 11px/1.45 ui-monospace, monospace; border-radius: 8px;
+        border: 1px solid var(--border, #2a3a4a); background: transparent; color: inherit; padding: 8px;
+        resize: vertical; box-sizing: border-box; }
+  .legend { display:flex; gap:10px; flex-wrap:wrap; font-size:11px; color: var(--muted-foreground, #6b8296); }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+</style>
+</head>
+<body>
+<script>
+if (!getComputedStyle(document.documentElement).getPropertyValue('--foreground').trim()) {
+  const r = document.documentElement.style
+  r.setProperty('--foreground', '#d8e6f2')
+  r.setProperty('--muted-foreground', '#6b8296')
+  r.setProperty('--border', '#2a3a4a')
+  r.setProperty('--card', '#0d141d')
+  r.setProperty('--accent', '#22d3ee')
+  document.body.style.background = '#0a0f16'
+}
+</script>
+<div class="wrap">
+  <div class="plancol">
+    <h1>Felix · Raum-Editor — Draufsicht</h1>
+    <svg id="plan" viewBox="0 0 480 760" preserveAspectRatio="xMidYMid meet"></svg>
+    <div class="legend" style="margin-top:6px">
+      <span><span class="dot" style="background:#22d3ee"></span>ausgewählt</span>
+      <span><span class="dot" style="background:#e5484d"></span>Konflikt</span>
+      <span>Fenster/Wand links · Tür oben (Z −4,2)</span>
+    </div>
+  </div>
+
+  <div class="side">
+    <div class="row">
+      <button id="rot" disabled>↻ 90°</button>
+      <button id="del" disabled>Entfernen</button>
+      <button id="reset">Zurücksetzen</button>
+    </div>
+    <div class="row">
+      <select id="add"><option value="">Modul hinzufügen …</option></select>
+    </div>
+    <div id="sel" class="hint">Möbel antippen und ziehen. Pfeiltasten verschieben (5 cm), R dreht.</div>
+    <div id="issues" class="hint"></div>
+    <div class="row">
+      <button id="save">JSON anzeigen</button>
+    </div>
+    <textarea id="json" spellcheck="false" placeholder="Layout-JSON erscheint hier …"></textarea>
+    <div class="hint">
+      Ziehen = verschieben (Snap 5 cm) · Klick = auswählen · Pfeiltasten = 5 cm · R = 90° drehen ·
+      Konflikte = Überlappung oder Wand (Teppich zählt nicht als Hindernis).
+    </div>
+  </div>
+</div>
+
+<script>
+/* ---------------------------------------------------------------- data */
+const MODULES = {"Kitchen": {"pos": [2.08, 0, -3.2], "yaw": 0, "boxes": [[0, 1.07, 0, 0.64, 2.14, 1.88]], "anchors": {"A5": [-0.604, 0, 0.468, 90], "Topf": [0.002, 1.07, 0.41, 90]}, "clips": ["TakeSpoon", "Cook", "ReleaseSpoon"], "file": "Kitchen.glb"}, "Fridge": {"pos": [2.08, 0, -1.97], "yaw": 0, "boxes": [[0, 0.89, 0, 0.64, 1.78, 0.5]], "anchors": {"Griff": [-0.32, 1.32, 0.07, 90]}, "clips": [], "file": "Fridge.glb"}, "Cabinet": {"pos": [2.15, 0, -0.9], "yaw": 0, "boxes": [[0, 0.77, 0, 0.49, 1.54, 0.92]], "anchors": {"A3": [-0.853, 0, 0, 90], "Griff": [-0.24, 1.118, 0, 90]}, "clips": ["Rummage"], "file": "Cabinet.glb"}, "Tube": {"pos": [-1.42, 0, 0.62], "yaw": 0, "boxes": [[0, 1.325, 0, 0.44, 2.65, 0.44]], "anchors": {"A9": [0, 0, 0.66, 180], "Einwurf": [0, 0.92, 0.19, 180]}, "clips": ["TubeUse"], "file": "Tube.glb"}, "Bed": {"pos": [-1.92, 0, -3.14], "yaw": 0, "boxes": [[0, 0.36, 0, 0.96, 0.72, 1.96]], "anchors": {"A2": [0, 0, 0, 180], "A8": [0, 0, 0, 180], "Einstieg": [0.775, 0, 0.037, 90]}, "clips": ["Lie", "Sleep", "GetUp"], "file": "Bed.glb"}, "Nightstand": {"pos": [-1.13, 0, -3.92], "yaw": 0, "boxes": [[0, 0.46, 0, 0.46, 0.92, 0.42]], "anchors": {}, "clips": [], "file": "Nightstand.glb"}, "Desk": {"pos": [0, 0, 2.84], "yaw": 0, "boxes": [[0, 0.68, 0, 1.95, 1.36, 0.92]], "anchors": {"A7": [0, 1.27, -0.16, 180]}, "clips": [], "file": "Desk.glb"}, "DeskChair": {"pos": [0, 0, 1.76], "yaw": 0, "boxes": [[0, 0.445, 0, 0.56, 0.89, 0.56]], "anchors": {"A1": [0, 0, 0, 0]}, "clips": ["Sit", "StandUp", "StartTyping", "Type", "LeanBack", "Relax"], "file": "DeskChair.glb"}, "Rug": {"pos": [0, 0, 1.15], "yaw": 0, "boxes": [[0, 0.005, 0, 1.64, 0.01, 2.04]], "anchors": {}, "clips": [], "file": "Rug.glb"}, "Room": {"pos": [0, 0, 0], "yaw": 0, "boxes": [[0, 1.325, -4.225, 4.8, 2.65, 0.05], [0, 1.325, 3.425, 4.8, 2.65, 0.05], [-2.425, 1.325, -0.4, 0.05, 2.65, 7.6], [2.425, 1.325, -0.4, 0.05, 2.65, 7.6], [-2.32, 0.83, -0.555, 0.16, 0.04, 2.12], [-0.42, 1.04, -3.85, 0.96, 2.08, 0.7]], "anchors": {"Tuer": [-0.42, 0, -3.6, 180], "A4": [-1.55, 0, -0.55, -90]}, "clips": [], "file": "Room.glb"}, "Light": {"pos": [0, 0, 0], "yaw": 0, "boxes": [], "anchors": {}, "clips": [], "file": "Light.glb"}, "Couch": {"pos": [0.65, 0, 2.84], "yaw": 180, "boxes": [[0, 0.52, 0, 2.372, 1.04, 0.92]], "anchors": {"Sitz-1": [-0.502, 0.48, 0.074, 0], "Start-1": [-0.502, 0, 0.514, 0], "Sitz1": [0.502, 0.48, 0.074, 0], "Start1": [0.502, 0, 0.514, 0], "Links": [-0.502, 0, 0.074, 0], "Rechts": [0.502, 0, 0.074, 0]}, "clips": [], "file": "Couch.glb"}, "DiningTable": {"pos": [-0.464, 0, -0.889], "yaw": 0, "boxes": [[0, 0.385, 0, 1.64, 0.77, 0.86], [0, 0.944, 0, 0.24, 0.348, 0.24]], "anchors": {"Platz-1_-1": [-0.414, 0.771, -0.232, 0], "Platz-1_1": [-0.414, 0.771, 0.232, 180], "Platz1_-1": [0.414, 0.771, -0.232, 0], "Platz1_1": [0.414, 0.771, 0.232, 180], "Sitz-1_-1": [-0.414, 0, -0.675, 0], "Sitz-1_1": [-0.414, 0, 0.675, 180], "Sitz1_-1": [0.414, 0, -0.675, 0], "Sitz1_1": [0.414, 0, 0.675, 180]}, "clips": [], "file": "DiningTable.glb"}, "Chair": {"pos": [0, 0, 0], "yaw": 0, "boxes": [[0, 0.5, 0, 0.55, 1, 0.5]], "anchors": {"Sitz": [0, 0.5, 0, 180], "Start": [0, 0, -0.594, 180], "Figur": [0, 0, 0, 180]}, "clips": ["DiningSit", "DiningUp"], "clearance": [0, 0.5, -0.275, 0.58, 1, 0.654], "file": "Chair.glb"}, "PlaceSetting": {"pos": [0, 0, 0], "yaw": 0, "boxes": [[0, 0.06, 0, 0.521, 0.12, 0.353]], "anchors": {}, "clips": [], "file": "PlaceSetting.glb"}, "Spoon": {"pos": [0, 0, 0], "yaw": 0, "boxes": [], "anchors": {}, "clips": ["DiningSit", "DiningUp", "DiningEat"], "space": "DiningSeat", "file": "Spoon.glb"}, "DiningGroup": {"pos": [-0.464, 0, -0.889], "yaw": 0, "boxes": [[0, 0.385, 0, 1.64, 0.77, 0.86], [0, 0.944, 0, 0.24, 0.348, 0.24], [-0.414, 0.5, -0.675, 0.55, 1, 0.5], [-0.414, 0.5, 0.675, 0.55, 1, 0.5], [0.414, 0.5, -0.675, 0.55, 1, 0.5], [0.414, 0.5, 0.675, 0.55, 1, 0.5]], "anchors": {"Platz-1_-1": [-0.414, 0.771, -0.232, 0], "Platz-1_1": [-0.414, 0.771, 0.232, 180], "Platz1_-1": [0.414, 0.771, -0.232, 0], "Platz1_1": [0.414, 0.771, 0.232, 180], "Sitz-1_-1": [-0.414, 0, -0.675, 0], "Sitz-1_1": [-0.414, 0, 0.675, 180], "Sitz1_-1": [0.414, 0, -0.675, 0], "Sitz1_1": [0.414, 0, 0.675, 180], "L1": [-0.414, 0, -0.675, 0], "L1_Start": [-0.414, 0, -1.2690000000000001, 0], "L2": [-0.414, 0, 0.675, 180], "L2_Start": [-0.414, 0, 1.2690000000000001, 180], "R1": [0.414, 0, -0.675, 0], "R1_Start": [0.414, 0, -1.2690000000000001, 0], "R2": [0.414, 0, 0.675, 180], "R2_Start": [0.414, 0, 1.2690000000000001, 180]}, "clips": ["DiningSit_L1", "DiningUp_L1", "DiningEat_L1", "DiningSit_L2", "DiningUp_L2", "DiningEat_L2", "DiningSit_R1", "DiningUp_R1", "DiningEat_R1", "DiningSit_R2", "DiningUp_R2", "DiningEat_R2"], "file": "DiningGroup.glb", "clearances": [[-0.414, 0.5, -0.95, 0.58, 1, 1.05], [-0.414, 0.5, 0.95, 0.58, 1, 1.05], [0.414, 0.5, -0.95, 0.58, 1, 1.05], [0.414, 0.5, 0.95, 0.58, 1, 1.05]], "parts": [{"module": "Stuhl", "seat": "L1", "pos": [-0.414, 0, -0.675], "yaw": 0}, {"module": "Gedeck", "seat": "L1", "pos": [-0.414, 0.771, -0.232], "yaw": 0}, {"module": "Loeffel", "seat": "L1", "pos": [-0.414, 0, -0.675], "yaw": 0}, {"module": "Stuhl", "seat": "L2", "pos": [-0.414, 0, 0.675], "yaw": 180}, {"module": "Gedeck", "seat": "L2", "pos": [-0.414, 0.771, 0.232], "yaw": 180}, {"module": "Loeffel", "seat": "L2", "pos": [-0.414, 0, 0.675], "yaw": 180}, {"module": "Stuhl", "seat": "R1", "pos": [0.414, 0, -0.675], "yaw": 0}, {"module": "Gedeck", "seat": "R1", "pos": [0.414, 0.771, -0.232], "yaw": 0}, {"module": "Loeffel", "seat": "R1", "pos": [0.414, 0, -0.675], "yaw": 0}, {"module": "Stuhl", "seat": "R2", "pos": [0.414, 0, 0.675], "yaw": 180}, {"module": "Gedeck", "seat": "R2", "pos": [0.414, 0.771, 0.232], "yaw": 180}, {"module": "Loeffel", "seat": "R2", "pos": [0.414, 0, 0.675], "yaw": 180}]}};
+const DEFAULT_LAYOUT = [{"key": "Kitchen", "x": 2.08, "z": -3.2, "yaw": 0}, {"key": "Fridge", "x": 2.08, "z": -1.97, "yaw": 0}, {"key": "Cabinet", "x": 2.15, "z": -0.9, "yaw": 0}, {"key": "Bed", "x": -1.92, "z": -3.14, "yaw": 0}, {"key": "Nightstand", "x": -1.203, "z": -3.92, "yaw": 0}, {"key": "Rug", "x": 0.34, "z": 1.5, "yaw": 90}, {"key": "Desk", "x": 0.0, "z": 2.84, "yaw": 0}, {"key": "DeskChair", "x": 0.0, "z": 1.76, "yaw": 0}];
+
+const ROOM_W = 4.8, ROOM_D = 7.6, RX0 = -2.4, RZ0 = -4.2;
+const S = 100; // 1 m = 100 viewBox units
+
+let layout = DEFAULT_LAYOUT.map((it) => ({ ...it }));
+let sel = -1;
+
+/* ---------------------------------------------------------------- geometry */
+
+function itemBoxes(item, def, includeLow) {
+  const out = [];
+  if (!def || !def.boxes) return out;
+  const yaw = ((item.yaw || 0) * Math.PI) / 180;
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  for (const b of def.boxes) {
+    const cx = b[0], cy = b[1], cz = b[2], w = b[3], h = b[4], d = b[5];
+    if (!includeLow && cy + h / 2 < 0.25) continue; // Teppich / Boden
+    const wx = item.x + cx * c + cz * s;
+    const wz = item.z - cx * s + cz * c;
+    const hw = (Math.abs(c) * w + Math.abs(s) * d) / 2;
+    const hd = (Math.abs(s) * w + Math.abs(c) * d) / 2;
+    out.push({ x0: wx - hw, x1: wx + hw, z0: wz - hd, z1: wz + hd });
+  }
+  return out;
+}
+
+function layoutIssues(items) {
+  const issues = [];
+  const boxes = [];
+  for (let i = 0; i < items.length; i++) {
+    const def = MODULES[items[i].key];
+    if (!def) continue;
+    for (const bx of itemBoxes(items[i], def, false)) {
+      if (bx.x0 < -2.45 || bx.x1 > 2.45 || bx.z0 < -4.25 || bx.z1 > 3.45) issues.push({ kind: 'bounds', i });
+      boxes.push({ i, ...bx });
+    }
+  }
+  for (let a = 0; a < boxes.length; a++) {
+    for (let b = a + 1; b < boxes.length; b++) {
+      const A = boxes[a], B = boxes[b];
+      if (A.i === B.i) continue;
+      if (Math.min(A.x1, B.x1) - Math.max(A.x0, B.x0) > 0.02 &&
+          Math.min(A.z1, B.z1) - Math.max(A.z0, B.z0) > 0.02) {
+        issues.push({ kind: 'overlap', a: A.i, b: B.i });
+      }
+    }
+  }
+  return issues;
+}
+
+const snap = (v) => Math.round(v / 0.05) * 0.05;
+
+/* ---------------------------------------------------------------- render */
+
+const svg = document.getElementById('plan');
+const NS = 'http://www.w3.org/2000/svg';
+function el(name, attrs, text) {
+  const n = document.createElementNS(NS, name);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  if (text != null) n.textContent = text;
+  return n;
+}
+
+let drag = null;
+
+function render() {
+  const issues = layoutIssues(layout);
+  const bad = new Set();
+  for (const it of issues) {
+    if (it.i != null) bad.add(it.i);
+    if (it.a != null) bad.add(it.a);
+    if (it.b != null) bad.add(it.b);
+  }
+  svg.innerHTML = '';
+  svg.appendChild(el('rect', { x: 0, y: 0, width: ROOM_W * S, height: ROOM_D * S, fill: 'none',
+                               stroke: 'currentColor', 'stroke-opacity': 0.35, rx: 6 }));
+  // grid 0.5 m
+  for (let m = 0.5; m < ROOM_D; m += 0.5) {
+    svg.appendChild(el('line', { x1: 0, x2: ROOM_W * S, y1: m * S, y2: m * S,
+                                 stroke: 'currentColor', 'stroke-opacity': 0.08, 'stroke-width': 0.7 }));
+  }
+  for (let m = 0.5; m < ROOM_W; m += 0.5) {
+    svg.appendChild(el('line', { x1: m * S, x2: m * S, y1: 0, y2: ROOM_D * S,
+                                 stroke: 'currentColor', 'stroke-opacity': 0.08, 'stroke-width': 0.7 }));
+  }
+  // window marker on left wall (z -1.55..0.44) and door (top, x ~0.42)
+  svg.appendChild(el('line', { x1: 0, x2: 0, y1: (-1.55 - RZ0) * S, y2: (0.44 - RZ0) * S,
+                               stroke: '#22d3ee', 'stroke-width': 4, 'stroke-linecap': 'round', 'stroke-opacity': 0.8 }));
+  svg.appendChild(el('line', { x1: (0.42 - RX0 - 0.48) * S, x2: (0.42 - RX0 + 0.48) * S, y1: 0, y2: 0,
+                               stroke: '#22d3ee', 'stroke-width': 4, 'stroke-linecap': 'round', 'stroke-opacity': 0.5 }));
+
+  layout.forEach((it, i) => {
+    const def = MODULES[it.key];
+    const rects = itemBoxes(it, def, true);
+    const isSel = i === sel, isBad = bad.has(i);
+    const g = el('g', {});
+    g.style.cursor = 'grab';
+    g.addEventListener('pointerdown', (e) => {
+      const p = toWorld(e);
+      drag = { i, offX: p.x - it.x, offZ: p.z - it.z };
+      sel = i;
+      render();
+      svg.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    for (const r of rects) {
+      const rect = el('rect', {
+        x: (r.x0 - RX0) * S, y: (r.z0 - RZ0) * S,
+        width: (r.x1 - r.x0) * S, height: (r.z1 - r.z0) * S,
+        fill: isBad ? '#e5484d' : (isSel ? '#22d3ee' : 'currentColor'),
+        'fill-opacity': isSel ? 0.28 : 0.14,
+        stroke: isBad ? '#e5484d' : (isSel ? '#22d3ee' : 'currentColor'),
+        'stroke-opacity': isSel || isBad ? 1 : 0.35,
+        'stroke-width': isSel ? 1.6 : 0.8,
+        rx: 1.5
+      });
+      rect.style.pointerEvents = 'all';
+      g.appendChild(rect);
+    }
+    // label at module origin
+    const t = el('text', {
+      x: (it.x - RX0) * S, y: (it.z - RZ0) * S + 3, 'font-size': 9,
+      'text-anchor': 'middle', fill: 'currentColor', 'fill-opacity': 0.85
+    }, it.key);
+    t.style.pointerEvents = 'none';
+    g.appendChild(t);
+    svg.appendChild(g);
+  });
+
+  // side panel
+  const selItem = sel >= 0 && sel < layout.length ? layout[sel] : null;
+  document.getElementById('sel').innerHTML = selItem
+    ? `<span class="sel">${selItem.key}</span> · x ${selItem.x.toFixed(2)} · z ${selItem.z.toFixed(2)} · ${selItem.yaw || 0}°`
+    : 'Möbel antippen und ziehen. Pfeiltasten verschieben (5 cm), R dreht.';
+  document.getElementById('rot').disabled = !selItem;
+  document.getElementById('del').disabled = !selItem;
+
+  const issuesEl = document.getElementById('issues');
+  if (issues.length) {
+    issuesEl.className = 'hint bad';
+    issuesEl.textContent = `Konflikte: ${issues.length} (rot markiert) — Überlappung oder Wand`;
+  } else {
+    issuesEl.className = 'hint ok';
+    issuesEl.textContent = '✓ keine Konflikte';
+  }
+  window.__demo = { layout, issues, sel };
+}
+
+/* ---------------------------------------------------------------- pointer */
+
+function toWorld(e) {
+  const r = svg.getBoundingClientRect();
+  return {
+    x: RX0 + ((e.clientX - r.left) / r.width) * ROOM_W,
+    z: RZ0 + ((e.clientY - r.top) / r.height) * ROOM_D
+  };
+}
+
+svg.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const p = toWorld(e);
+  const it = layout[drag.i];
+  it.x = snap(p.x - drag.offX);
+  it.z = snap(p.z - drag.offZ);
+  layout = layout.slice();
+  render();
+});
+svg.addEventListener('pointerup', () => { drag = null; });
+svg.addEventListener('pointercancel', () => { drag = null; });
+
+/* ---------------------------------------------------------------- controls */
+
+document.getElementById('rot').addEventListener('click', () => {
+  if (sel < 0) return;
+  layout[sel] = { ...layout[sel], yaw: (((layout[sel].yaw || 0) + 90) % 360) };
+  render();
+});
+document.getElementById('del').addEventListener('click', () => {
+  if (sel < 0) return;
+  layout = layout.filter((_, k) => k !== sel);
+  sel = -1;
+  render();
+});
+document.getElementById('reset').addEventListener('click', () => {
+  layout = DEFAULT_LAYOUT.map((it) => ({ ...it }));
+  sel = -1;
+  render();
+});
+
+const addSel = document.getElementById('add');
+Object.keys(MODULES)
+  .filter((k) => !['Room', 'Light', 'Rug'].includes(k))
+  .sort()
+  .forEach((k) => {
+    const o = document.createElement('option');
+    o.value = k; o.textContent = k;
+    addSel.appendChild(o);
+  });
+addSel.addEventListener('change', () => {
+  const key = addSel.value;
+  if (!key) return;
+  layout = layout.concat([{ key, x: 0, z: 0.2, yaw: 0 }]);
+  sel = layout.length - 1;
+  addSel.value = '';
+  render();
+});
+
+document.getElementById('save').addEventListener('click', () => {
+  const clean = layout.map((it) => ({ key: it.key, x: +Number(it.x).toFixed(3), z: +Number(it.z).toFixed(3), yaw: it.yaw || 0 }));
+  document.getElementById('json').value = JSON.stringify(clean, null, 2);
+});
+
+document.addEventListener('keydown', (e) => {
+  if (sel < 0 || document.activeElement === document.getElementById('json')) return;
+  const step = 0.05;
+  const it = layout[sel];
+  let moved = false;
+  if (e.key === 'ArrowLeft') { it.x = snap(it.x - step); moved = true; }
+  if (e.key === 'ArrowRight') { it.x = snap(it.x + step); moved = true; }
+  if (e.key === 'ArrowUp') { it.z = snap(it.z - step); moved = true; }
+  if (e.key === 'ArrowDown') { it.z = snap(it.z + step); moved = true; }
+  if (e.key === 'r' || e.key === 'R') { it.yaw = (((it.yaw || 0) + 90) % 360); moved = true; }
+  if (e.key === 'Delete' || e.key === 'Backspace') {
+    layout = layout.filter((_, k) => k !== sel); sel = -1; render(); moved = false;
+  }
+  if (moved) { e.preventDefault(); layout = layout.slice(); render(); }
+});
+
+render();
+</script>
+</body>
+</html>

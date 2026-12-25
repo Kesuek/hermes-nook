@@ -1,0 +1,1873 @@
+/**
+ * meet-your-agent — Hermes Desktop plugin (3D room, meeting, voice, living mode)
+ *
+ * Meeting-Flow:
+ *   /meet (Plugin-Slash-Command, Python-Half) oder ⌘K "Meet Your Agent: Meeting"
+ *   -> Broadcast-Event plugin.meet-your-agent.meet.open
+ *   -> Dialog: Mikrofon / Lautsprecher / Start Meeting
+ *   -> Pane (Webcam-Blick in den Raum) + Meeting-Overlay
+ *
+ * Szene: iframe (srcdoc = assets/scene.html aus dem Backend). Assets (GLBs) kommen
+ * per postMessage-Request -> ctx.rest('/asset?name=…') -> Base64 zurück.
+ *
+ * Import surface: @hermes/plugin-sdk + react/jsx-runtime + react (disk door).
+ */
+
+import {
+  host,
+  atom,
+  useValue,
+  PANES_AREA,
+  PALETTE_AREA,
+  STATUSBAR_AREAS
+} from '@hermes/plugin-sdk'
+import { jsx, jsxs } from 'react/jsx-runtime'
+import { useEffect } from 'react'
+
+const ID = 'meet-your-agent'
+
+/* ------------------------------------------------------------------ */
+/* State (module scope — a body-scoped atom loses every write)         */
+/* ------------------------------------------------------------------ */
+
+const $meetOpen = atom(false) // dialog visible
+const $meeting = atom(false) // meeting running
+const $phase = atom('idle') // idle | thinking | working | speaking | living
+const $micId = atom('') // deviceId
+const $spkId = atom('') // deviceId
+const $mutedUser = atom(false)
+const $mutedAgent = atom(false)
+const $devices = atom({ mics: [], spks: [] })
+const $chat = atom([]) // [{ who: 'user'|'agent', text, dim? }]
+const $draft = atom('')
+const $sceneHtml = atom('') // scene.html from backend bootstrap
+const $sceneStatus = atom('lädt …')
+const $sceneErr = atom('')
+const $layout = atom([]) // [{ key, x, z, yaw }] — editable room layout
+const $modDefs = atom({}) // Module.json definitions (boxes, anchors, pos)
+const $edit = atom(false) // Grundriss-Editor sichtbar
+const $sel = atom(-1) // selected layout index
+const $layoutMsg = atom('')
+const $voiceMsg = atom('') // Mic/STT/TTS-Statusmeldung
+const $meetSession = atom('') // session id watched by the running meeting ('' = active follows)
+const $settings = atom({}) // backend settings (session pin, tts/stt flags, voice)
+const $settingsOpen = atom(false) // Einstellungen-Panel im Pane
+const $sceneInfo = atom({ station: '', walking: false, phase: '', loop: '', loopDur: 0 }) // letzte scene.state-Meldung
+const $voices = atom({ current: '', available: [] })
+const $settingsMsg = atom('')
+const $fSession = atom('')
+const $fAvatar = atom('herman')
+const $fVoice = atom('')
+const $fLiving = atom('25')
+const $avatarKey = atom(0)
+let pluginCtx = null
+
+function watchedSessionId() {
+  const pinned = $settings.get().session
+  if (pinned) return String(pinned)
+  if ($meetSession.get()) return $meetSession.get()
+  return host.state.activeSessionId ? host.state.activeSessionId.get() || '' : ''
+}
+
+function matchSession(ev) {
+  const want = watchedSessionId()
+  if (!want) return true
+  const sid = String((ev && (ev.session_id || ev.sessionId)) || '')
+  return !sid || sid === want
+}
+
+/* pane iframe(s) + scene bootstrap context (non-reactive).
+   Mehr als ein Frame ist normal: ein wiederhergestellter Workspace-Tab + die
+   Zone-Pane können beide gemountet sein. Deshalb Broadcast an ALLE bekannten
+   Frames und Antworten an den Frame, der gefragt hat (ev.source). */
+const sceneFrames = new Set()
+let paneFrame = null
+let sceneCtx = null
+let sceneReady = false
+
+function registerFrame(el) {
+  if (!el) return
+  sceneFrames.add(el)
+  paneFrame = el
+}
+
+function unregisterFrame(el) {
+  if (!el) return
+  sceneFrames.delete(el)
+  if (paneFrame === el) paneFrame = Array.from(sceneFrames).pop() || null
+}
+
+/* ------------------------------------------------------------------ */
+/* Scene bridge helpers                                                */
+/* ------------------------------------------------------------------ */
+
+function postScene(msg, target) {
+  try {
+    if (target && typeof target.postMessage === 'function') {
+      target.postMessage(msg, '*')
+      return
+    }
+    for (const f of sceneFrames) {
+      if (f && f.contentWindow) f.contentWindow.postMessage(msg, '*')
+    }
+  } catch {
+    /* iframe weg */
+  }
+}
+
+function sendSceneInit() {
+  if (!sceneCtx || !sceneFrames.size) return
+  const cfg = $settings.get() || {}
+  postScene({
+    t: 'scene.init',
+    modules: sceneCtx.modules,
+    einrichtung: { items: $layout.get() },
+    aktionen: sceneCtx.aktionen,
+    avatar: cfg.avatar || 'herman'
+  })
+  sceneReady = true
+  $sceneStatus.set('baut auf …')
+}
+
+async function loadBootstrap(ctx) {
+  try {
+    const b = await ctx.rest('/bootstrap')
+    if (!b || !b.scene_html) {
+      $sceneErr.set('Bootstrap leer — Backend liefert scene.html nicht')
+      return
+    }
+    sceneCtx = {
+      modules: b.modules || {},
+      aktionen: b.aktionen || {}
+    }
+    $modDefs.set(b.modules || {})
+    $layout.set((b.layout || []).map((it) => ({ key: it.key, x: it.x, z: it.z, yaw: it.yaw || 0 })))
+    $settings.set(b.settings || {})
+    const ttsCfg = (b.settings && b.settings.tts) || {}
+    if (ttsCfg.muted === true) $mutedAgent.set(true)
+    if (ttsCfg.enabled === false) $mutedAgent.set(true)
+    $sceneHtml.set(b.scene_html)
+  } catch (e) {
+    $sceneErr.set('Backend nicht erreichbar (/bootstrap): ' + String(e && e.message ? e.message : e))
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Pure helpers                                                        */
+/* ------------------------------------------------------------------ */
+
+function loadDevices() {
+  const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : null
+  if (!md || !md.enumerateDevices) return
+  md.enumerateDevices()
+    .then((list) => {
+      const mics = []
+      const spks = []
+      for (const d of list) {
+        if (d.kind === 'audioinput') mics.push({ id: d.deviceId, label: d.label || `Mikrofon ${mics.length + 1}` })
+        if (d.kind === 'audiooutput') spks.push({ id: d.deviceId, label: d.label || `Lautsprecher ${spks.length + 1}` })
+      }
+      $devices.set({ mics, spks })
+      if (!$micId.get() && mics.length) $micId.set(mics[0].id)
+      if (!$spkId.get() && spks.length) $spkId.set(spks[0].id)
+    })
+    .catch(() => {})
+}
+
+function phaseLabel(p) {
+  return (
+    {
+      idle: 'bereit',
+      thinking: 'denkt nach …',
+      working: 'arbeitet …',
+      speaking: 'spricht',
+      living: 'allein im Raum'
+    }[p] || p
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Chat-Liste + Streaming (message.delta)                              */
+/* ------------------------------------------------------------------ */
+
+let streamMsg = null
+
+function chatPush(m) {
+  const next = [...$chat.get(), m]
+  $chat.set(next.length > 60 ? next.slice(-60) : next)
+}
+function streamBegin() {
+  streamMsg = { who: 'agent', text: '', streaming: true }
+  chatPush(streamMsg)
+}
+function streamDelta(t) {
+  if (!streamMsg) streamBegin()
+  if (typeof t !== 'string' || !t) return
+  streamMsg.text += t
+  $chat.set($chat.get().slice())
+}
+function streamFinish(text) {
+  const final = typeof text === 'string' ? text : ''
+  if (!streamMsg) {
+    if (final) chatPush({ who: 'agent', text: final })
+    return final
+  }
+  const m = streamMsg
+  streamMsg = null
+  if (final) m.text = final
+  m.streaming = false
+  $chat.set($chat.get().slice())
+  return m.text
+}
+
+/* ------------------------------------------------------------------ */
+/* Meeting audio: Mic + VAD -> /stt -> Session; Reply -> /tts -> Audio */
+/* ------------------------------------------------------------------ */
+
+const meet = {
+  stream: null,
+  actx: null,
+  analyser: null,
+  buf: null,
+  poll: null,
+  rec: null,
+  proc: null,
+  src: null,
+  sink: null,
+  sampleRate: 48000,
+  pcm: [],
+  pcmLen: 0,
+  ringPcm: [],
+  ringLen: 0,
+  chunks: [],
+  ring: [],
+  recording: false,
+  t0: 0,
+  quietSince: 0,
+  busy: false,
+  audio: null
+}
+let ttsUrl = ''
+
+function micConstraints() {
+  const id = $micId.get()
+  const base = { echoCancellation: true, noiseSuppression: true }
+  return { audio: id ? { ...base, deviceId: { exact: id } } : base }
+}
+
+function stopMic() {
+  if (meet.poll) {
+    clearInterval(meet.poll)
+    meet.poll = null
+  }
+  if (meet.rec && meet.rec.state !== 'inactive') {
+    try {
+      meet.rec.onstop = null
+      meet.rec.stop()
+    } catch {}
+  }
+  meet.rec = null
+  meet.recording = false
+  meet.chunks = []
+  meet.ring = []
+  if (meet.stream) {
+    for (const t of meet.stream.getTracks()) t.stop()
+    meet.stream = null
+  }
+  if (meet.actx) {
+    try {
+      meet.actx.close()
+    } catch {}
+    meet.actx = null
+  }
+}
+
+async function startMic() {
+  stopMic()
+  const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : null
+  if (!md || !md.getUserMedia) {
+    $voiceMsg.set('Kein Mikrofon-Zugriff in diesem Client')
+    return
+  }
+  try {
+    meet.stream = await md.getUserMedia(micConstraints())
+  } catch (e) {
+    $voiceMsg.set('Mikro: ' + String(e && e.message ? e.message : e))
+    return
+  }
+  const AC = window.AudioContext || window.webkitAudioContext
+  meet.actx = new AC()
+  const src = meet.actx.createMediaStreamSource(meet.stream)
+  meet.analyser = meet.actx.createAnalyser()
+  meet.analyser.fftSize = 1024
+  meet.buf = new Float32Array(meet.analyser.fftSize)
+  src.connect(meet.analyser)
+  startContinuousRecorder()
+  meet.poll = setInterval(micTick, 100)
+  $voiceMsg.set('Mikro an')
+}
+
+/* Dauerläufer-Recorder (Chunks alle 200 ms). Er liefert den Vorlauf: beim
+   Sprechbeginn werden die letzten Chunks mitgenommen, damit der Wortanfang
+   („Ha-" in „Hallo") nicht abgeschnitten wird — vorher hörte STT daraus „Blue". */
+function startContinuousRecorder() {
+  if (!meet.stream) return
+  try {
+    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm'
+    meet.rec = new MediaRecorder(meet.stream, { mimeType: mime })
+  } catch {
+    meet.rec = null
+    return
+  }
+  meet.rec.ondataavailable = (ev) => {
+    if (!ev.data || !ev.data.size) return
+    if (meet.recording) meet.chunks.push(ev.data)
+    meet.ring.push(ev.data)
+    if (meet.ring.length > 5) meet.ring.shift()
+  }
+  meet.rec.start(200)
+}
+
+function rms() {
+  meet.analyser.getFloatTimeDomainData(meet.buf)
+  let s = 0
+  for (let i = 0; i < meet.buf.length; i++) s += meet.buf[i] * meet.buf[i]
+  return Math.sqrt(s / meet.buf.length)
+}
+
+function abortRec() {
+  /* nur die laufende Äußerung verwerfen — der Dauer-Recorder läuft weiter */
+  meet.recording = false
+  meet.chunks = []
+}
+
+function micTick() {
+  if (!meet.stream || !meet.analyser) return
+  if ($mutedUser.get()) {
+    if (meet.recording) abortRec()
+    return
+  }
+  const r = rms()
+  const now = Date.now()
+  if (!meet.recording) {
+    if (r > 0.02) {
+      /* speech onset + Vorlauf (letzte ~600 ms) */
+      meet.recording = true
+      meet.chunks = meet.ring.slice()
+      meet.t0 = now
+      meet.quietSince = 0
+    }
+  } else {
+    if (r < 0.012) {
+      if (!meet.quietSince) meet.quietSince = now
+    } else {
+      meet.quietSince = 0
+    }
+    const tooLong = now - meet.t0 > 20000
+    if ((meet.quietSince && now - meet.quietSince > 1200) || tooLong) {
+      meet.recording = false
+      const chunks = meet.chunks
+      meet.chunks = []
+      void finishUtterance(chunks)
+    }
+  }
+}
+
+function safeSubmit(sid, text) {
+  const viaRpc = () =>
+    host
+      .request('prompt.submit', sid ? { session_id: sid, text } : { text })
+      .then(() => true)
+      .catch(() => false)
+  try {
+    const res = host.composer.submit(sid || null, text)
+    const done = res && typeof res.then === 'function' ? res : Promise.resolve(res)
+    /* Composer nicht gemountet (z. B. während der Felix-Tab vorn ist) ->
+       fail-closed false vom App-Composer: direkt über das Gateway einreichen. */
+    return done.then((ok) => (ok ? true : viaRpc()))
+  } catch {
+    return viaRpc()
+  }
+}
+
+function submitUserText(text) {
+  const t = String(text || '').trim()
+  if (!t) return
+  const sid = watchedSessionId()
+  $chat.set([...$chat.get(), { who: 'user', text: t }])
+  void safeSubmit(sid, t)
+}
+
+function bytesToB64(bytes) {
+  let bin = ''
+  const step = 0x8000
+  for (let i = 0; i < bytes.length; i += step) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + step))
+  }
+  return btoa(bin)
+}
+
+async function finishUtterance(pcm) {
+  let n = 0
+  for (const c of pcm || []) n += c.length
+  const seconds = n / (meet.sampleRate || 48000)
+  if (!n || seconds < 0.25 || meet.busy) return
+  const blob = encodeWav(pcm || [], meet.sampleRate || 48000)
+  meet.busy = true
+  try {
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    /* JSON + base64 instead of multipart upload: the desktop bridge refuses
+       file uploads against a remote (OAuth-gated) backend. */
+    const r = await pluginCtx.rest('/stt', {
+      method: 'POST',
+      body: { audio_b64: bytesToB64(bytes), mime: 'audio/wav' },
+      timeoutMs: 60000
+    })
+    if (r && r.ok) {
+      if (r.transcript) {
+        $voiceMsg.set('gehört: ' + r.transcript)
+        submitUserText(r.transcript)
+      }
+    } else {
+      $voiceMsg.set('STT-Fehler: ' + ((r && r.error) || 'unbekannt'))
+      sendEmote('sad')
+    }
+  } catch (e) {
+    $voiceMsg.set('STT-Fehler: ' + String(e && e.message ? e.message : e))
+    sendEmote('sad')
+  } finally {
+    meet.busy = false
+  }
+}
+
+let speechEpoch = 0
+let speechAudioUrl = ''
+
+function stopSpeech() {
+  speechEpoch += 1
+  if (meet.audio) {
+    const a = meet.audio
+    meet.audio = null
+    try {
+      a.onended = null
+      a.onerror = null
+      a.pause()
+    } catch {}
+  }
+  for (const u of [speechAudioUrl, ttsUrl]) {
+    if (!u) continue
+    try {
+      URL.revokeObjectURL(u)
+    } catch {}
+  }
+  speechAudioUrl = ''
+  ttsUrl = ''
+  if ($phase.get() === 'speaking') {
+    $phase.set('idle')
+    postScene({ t: 'phase', value: 'idle' })
+  }
+}
+
+/* ---- Sprach-Aufbereitung für TTS: natürliche Aussprache -------------------
+   Keine Abkürzungen (z. B. → "zum Beispiel"), keine Symbole/Pfade/Identifier,
+   weniger Fachjargon (TTS → Sprachausgabe, STT → Spracheingabe …). */
+const SPEECH_RULES = [
+  [/```[\s\S]*?```/g, ' '], // Code-Blöcke
+  [/`([^`]*)`/g, (m, code) => ' ' + code.replace(/[_\-./]+/g, ' ') + ' '],
+  [/!\[([^\]]*)\]\([^)]*\)/g, ' '], // Bilder weg
+  [/\[([^\]]*)\]\([^)]*\)/g, '$1'], // Links → Linktext
+  [/https?:\/\/\S+/g, ' '],
+  [/^\s*(?:[-*+]|\d+\.) /gm, ' '],
+  [/^#{1,6}\s*/gm, ' '],
+  [/\|/g, ', '],
+  [/[*_~>#]/g, ' '],
+  [/\bz\.\s?B\.?\b/gi, 'zum Beispiel'],
+  [/\bzB\b/g, 'zum Beispiel'],
+  [/\bu\.\s?a\.?\b/gi, 'unter anderem'],
+  [/\bu\.\s?ä\.?\b/gi, 'und ähnliche'],
+  [/\bd\.\s?h\.?\b/gi, 'das heißt'],
+  [/\bdh\b/g, 'das heißt'],
+  [/\bggf\.?\b/gi, 'gegebenenfalls'],
+  [/\bevtl\.?\b/gi, 'eventuell'],
+  [/\bbzw\.?\b/gi, 'beziehungsweise'],
+  [/\busw\.?\b/gi, 'und so weiter'],
+  [/\betc\.?\b/gi, 'und so weiter'],
+  [/\bca\.?\b/gi, 'circa'],
+  [/\bmax\.?\b/gi, 'maximal'],
+  [/\bNr\.\s?/gi, 'Nummer '],
+  [/\bAbs\.\s?/gi, 'Absatz '],
+  [/\bvgl\.?\b/gi, 'vergleiche'],
+  [/\binkl\.?\b/gi, 'inklusive'],
+  [/\bzzgl\.?\b/gi, 'zuzüglich'],
+  [/\bStd\.?\b/gi, 'Stunden'],
+  [/\bSek\.?\b/gi, 'Sekunden'],
+  [/(\d+)\s?min\b/gi, '$1 Minuten'],
+  [/\bkm\/h\b/gi, 'Kilometer pro Stunde'],
+  [/\bTTS\b/g, 'Sprachausgabe'],
+  [/\bSTT\b/g, 'Spracheingabe'],
+  [/\bLLM\b/g, 'Sprachmodell'],
+  [/\bAPI\b/g, 'Schnittstelle'],
+  [/\bGLB\b/g, 'Modelldatei'],
+  [/\bJSON\b/g, 'Datenformat'],
+  [/\b3D\b/g, 'dreidimensional'],
+  [/\bUI\b/g, 'Oberfläche'],
+  [/\bCLI\b/g, 'Kommandozeile'],
+  [/&/g, ' und '],
+  [/→/g, ', '],
+  [/%/g, ' Prozent '],
+  [/€/g, ' Euro '],
+  [/§/g, ' Paragraph '],
+  [/\bbzw\b/g, 'beziehungsweise'],
+  [/\bvs\.?\b/gi, 'versus'],
+  [/\bvs\.\s?/gi, 'versus '],
+  [/=/, ' gleich '],
+  [/\+/, ' plus '],
+  [/[_]+/g, ' '],
+  [/[A-Za-z0-9]\.py\b/g, (m) => m.replace(/\.py$/, '')], // Dateinamen ohne Endung
+  [/[\/\\]/g, ' '],
+  [/[\p{Extended_Pictographic}]/gu, ' '] // Emojis
+]
+
+function cleanForSpeech(text) {
+  let t = String(text || '')
+  for (const [re, rep] of SPEECH_RULES) t = t.replace(re, rep)
+  /* Satzzeichen normalisieren: doppelte Kommas, Klammern → Kommapausen */
+  t = t.replace(/[()\[\]{}]/g, ', ')
+  t = t.replace(/\s*,\s*,+/g, ', ')
+  t = t.replace(/([.!?])[,\s]+/g, '$1 ')
+  t = t.replace(/\s+,/g, ',')
+  t = t.replace(/\.\s*\.\s*\./g, '.')
+  t = t.replace(/\s+/g, ' ').trim()
+  if (!t) return ''
+  /* Kurz halten: gesprochen wird nur der Anfang (max ~300 Zeichen, max 3 Sätze). */
+  if (t.length > 300) {
+    const cut = t.slice(0, 300)
+    const dot = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '))
+    t = dot > 60 ? cut.slice(0, dot + 1) : cut.slice(0, 280).replace(/[,;:]?\s*\S*$/, '') + '.'
+  }
+  return t
+}
+
+/* Sätze einzeln synthetisieren: das erste Audio spielt, während der nächste
+   Satz noch generiert — die Felix-Stimme (VoxCPM2, ~1,2x Echtzeit) startet so
+   nach dem ersten kurzen Satz statt erst nach dem ganzen Text. */
+function splitSentences(text) {
+  const parts = String(text || '')
+    .split(/(?<=[.!?…])\s+/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+  const out = []
+  for (const part of parts) {
+    if (out.length && (part.length < 12 || out[out.length - 1].length < 24)) {
+      out[out.length - 1] = out[out.length - 1] + ' ' + part
+    } else {
+      out.push(part)
+    }
+  }
+  return out.slice(0, 3)
+}
+
+async function synthSentence(text) {
+  const r = await pluginCtx.rest('/tts', { method: 'POST', body: { text }, timeoutMs: 90000 })
+  if (!r || !r.ok) throw new Error((r && r.error) || 'TTS-Fehler')
+  const bin = atob(r.b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return URL.createObjectURL(new Blob([bytes], { type: r.mime || 'audio/wav' }))
+}
+
+async function playClip(url, epoch) {
+  const audio = new Audio(url)
+  meet.audio = audio
+  speechAudioUrl = url
+  const spk = $spkId.get()
+  if (spk && audio.setSinkId) {
+    try {
+      await audio.setSinkId(spk)
+    } catch {}
+  }
+  if (epoch !== speechEpoch) return
+  await new Promise((resolve) => {
+    audio.onended = resolve
+    audio.onerror = resolve
+    audio.play().then(() => {}, () => resolve())
+  })
+  if (meet.audio === audio) meet.audio = null
+}
+
+async function speak(text) {
+  const ttsCfg = ($settings.get() && $settings.get().tts) || {}
+  if (ttsCfg.enabled === false) return
+  if ($mutedAgent.get() || !$meeting.get()) return
+  const sentences = splitSentences(cleanForSpeech(text))
+  if (!sentences.length) return
+  stopSpeech()
+  const epoch = speechEpoch
+  let pending = synthSentence(sentences[0]).catch((e) => {
+    $voiceMsg.set('TTS-Fehler: ' + String(e && e.message ? e.message : e))
+    sendEmote('sad')
+    return null
+  })
+  for (let i = 0; i < sentences.length; i++) {
+    const url = await pending
+    if (epoch !== speechEpoch) {
+      if (url) URL.revokeObjectURL(url)
+      return
+    }
+    if (!url) break
+    const nextUrl = i + 1 < sentences.length
+      ? synthSentence(sentences[i + 1]).catch((e) => {
+          $voiceMsg.set('TTS-Fehler: ' + String(e && e.message ? e.message : e))
+          return null
+        })
+      : null
+    $phase.set('speaking')
+    postScene({ t: 'phase', value: 'speaking' })
+    await playClip(url, epoch)
+    try {
+      URL.revokeObjectURL(url)
+    } catch {}
+    if (speechAudioUrl === url) speechAudioUrl = ''
+    if (epoch !== speechEpoch) {
+      if (nextUrl) nextUrl.then((u) => u && URL.revokeObjectURL(u))
+      return
+    }
+    pending = nextUrl
+  }
+  if (epoch === speechEpoch && $phase.get() === 'speaking') {
+    $phase.set('idle')
+    postScene({ t: 'phase', value: 'idle' })
+    touchActivity()
+  }
+}
+
+async function startMeetingAudio() {
+  $meetSession.set(watchedSessionId())
+  $voiceMsg.set('')
+  if (!$mutedUser.get()) await startMic()
+}
+
+function stopMeetingAudio() {
+  stopMic()
+  stopSpeech()
+  $voiceMsg.set('')
+}
+
+/* ------------------------------------------------------------------ */
+/* Meet-Dialog                                                         */
+/* ------------------------------------------------------------------ */
+
+function MeetDialog() {
+  const open = useValue($meetOpen)
+  const dv = useValue($devices)
+  const mics = dv.mics
+  const spks = dv.spks
+  const micId = useValue($micId)
+  const spkId = useValue($spkId)
+
+  useEffect(() => {
+    if (!open) return
+    loadDevices()
+    const esc = (e) => {
+      if (e && e.key === 'Escape') $meetOpen.set(false)
+    }
+    if (typeof window !== 'undefined') window.addEventListener('keydown', esc)
+    return () => {
+      if (typeof window !== 'undefined') window.removeEventListener('keydown', esc)
+    }
+  }, [open])
+
+  if (!open) return null
+
+  const close = () => $meetOpen.set(false)
+  const start = () => startMeeting()
+
+  const box = {
+    background: 'var(--ui-bg-elevated, var(--ui-bg-editor))',
+    color: 'var(--ui-text-secondary)',
+    border: '1px solid var(--ui-stroke-secondary)',
+    borderRadius: 12,
+    padding: 20,
+    width: 360,
+    maxWidth: '92vw',
+    maxHeight: '88vh',
+    overflowY: 'auto',
+    boxShadow: '0 10px 40px rgba(0,0,0,.45)'
+  }
+  const label = { fontSize: 12, opacity: 0.7, marginBottom: 4 }
+  const select = {
+    width: '100%',
+    padding: '6px 8px',
+    background: 'transparent',
+    color: 'inherit',
+    border: '1px solid var(--ui-stroke-secondary)',
+    borderRadius: 8
+  }
+  const actions = { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }
+  const btn = (primary) => ({
+    padding: '7px 14px',
+    borderRadius: 8,
+    cursor: 'pointer',
+    border: '1px solid ' + (primary ? 'var(--ui-accent)' : 'var(--ui-stroke-secondary)'),
+    background: primary ? 'var(--ui-accent)' : 'transparent',
+    color: primary ? 'var(--ui-bg-editor)' : 'inherit'
+  })
+
+  return jsxs('div', {
+    role: 'dialog',
+    onClick: (e) => {
+      if (e.target === e.currentTarget) close()
+    },
+    style: {
+      position: 'fixed',
+      inset: 0,
+      zIndex: 9999,
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: 12,
+      background: 'rgba(0,0,0,.55)'
+    },
+    children: [
+      jsxs('div', {
+        style: box,
+        children: [
+          jsxs('div', {
+            style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+            children: [
+              jsx('div', { style: { fontSize: 15, fontWeight: 600 }, children: 'Meeting' }),
+              jsx('button', {
+                id: 'felix-meet-x',
+                title: 'Schließen (Esc)',
+                style: { ...btn(false), padding: '2px 8px' },
+                onClick: close,
+                children: '✕'
+              })
+            ]
+          }),
+          jsxs('div', {
+            style: { display: 'grid', gap: 12 },
+            children: [
+              jsxs('label', {
+                children: [
+                  jsx('div', { style: label, children: 'Mikrofon' }),
+                  jsx('select', {
+                    id: 'felix-meet-mic',
+                    style: select,
+                    value: micId,
+                    onChange: (e) => $micId.set(e.target.value),
+                    children: mics.length
+                      ? mics.map((x) => jsx('option', { value: x.id, children: x.label }, x.id))
+                      : jsx('option', { value: '', children: '— keine Mikrofone gefunden —' })
+                  })
+                ]
+              }),
+              jsxs('label', {
+                children: [
+                  jsx('div', { style: label, children: 'Lautsprecher' }),
+                  jsx('select', {
+                    id: 'felix-meet-spk',
+                    style: select,
+                    value: spkId,
+                    onChange: (e) => $spkId.set(e.target.value),
+                    children: spks.length
+                      ? spks.map((x) => jsx('option', { value: x.id, children: x.label }, x.id))
+                      : jsx('option', { value: '', children: '— keine Lautsprecher gefunden —' })
+                  })
+                ]
+              })
+            ]
+          }),
+          jsxs('div', {
+            style: actions,
+            children: [
+              jsx('button', { id: 'felix-meet-cancel', style: btn(false), onClick: close, children: 'Abbrechen' }),
+              jsx('button', { id: 'felix-meet-start', style: btn(true), onClick: start, children: 'Start Meeting' })
+            ]
+          })
+        ]
+      })
+    ]
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Statusbar chip + dialog carrier (always mounted)                    */
+/* ------------------------------------------------------------------ */
+
+function MeetChip() {
+  const meeting = useValue($meeting)
+  const open = useValue($meetOpen)
+  return jsxs('div', {
+    style: { display: 'inline-flex', alignItems: 'center', gap: 6 },
+    children: [
+      jsx('button', {
+        id: 'felix-meet-chip',
+        title: 'Meet Your Agent',
+        style: {
+          padding: '2px 8px',
+          fontSize: 11,
+          cursor: 'pointer',
+          borderRadius: 6,
+          border: '1px solid var(--ui-stroke-secondary)',
+          background: meeting ? 'var(--ui-accent)' : 'transparent',
+          color: 'inherit'
+        },
+        onClick: () => $meetOpen.set(!open),
+        children: meeting ? '● Meet' : 'Meet'
+      }),
+      jsx(MeetDialog, {})
+    ]
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Workspace-Tab: das eigentliche „Fenster" mit der Raum-Ansicht       */
+/* ------------------------------------------------------------------ */
+
+let workspaceDisposer = null
+
+function closeFelixWorkspace() {
+  if (!workspaceDisposer) return false
+  try {
+    workspaceDisposer()
+  } catch {
+    /* schon zu */
+  }
+  workspaceDisposer = null
+  return true
+}
+
+function startMeeting() {
+  openFelixWorkspace()
+  $meeting.set(true)
+  $meetOpen.set(false)
+  touchActivity()
+  void startMeetingAudio()
+  /* kurze Begrüßung, sobald die Szene steht */
+  setTimeout(() => {
+    postScene({ t: 'cmd', name: 'wave' })
+    sendEmote('smile')
+  }, 2600)
+}
+
+function openFelixWorkspace() {
+  /* host.openWorkspace dockt die Raum-Ansicht als Tab in die Hauptzone und
+     zeigt sie sofort — das verlässliche „Fenster" neben dem Chat. */
+  if (typeof host.openWorkspace !== 'function') return false
+  try {
+    if (!workspaceDisposer) {
+      workspaceDisposer = host.openWorkspace('meet-your-agent', {
+        title: 'Meet Your Agent',
+        minWidth: 420,
+        render: () => jsx(AvatarPane, {}),
+        onClose: () => {
+          workspaceDisposer = null
+        }
+      })
+    }
+    return true
+  } catch (e) {
+    $voiceMsg.set('Fenster: ' + String(e && e.message ? e.message : e))
+    return false
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Einstellungen: Session, Avatar, Stimme, Raum                        */
+/* ------------------------------------------------------------------ */
+
+function SettingsPanel() {
+  const cfg = useValue($settings)
+  const voices = useValue($voices)
+  const msg = useValue($settingsMsg)
+  const fSession = useValue($fSession)
+  const fAvatar = useValue($fAvatar)
+  const fVoice = useValue($fVoice)
+  const fLiving = useValue($fLiving)
+
+  useEffect(() => {
+    const c = $settings.get() || {}
+    $fSession.set(String(c.session || ''))
+    $fAvatar.set(String(c.avatar || 'herman'))
+    $fVoice.set(String(c.voice || ''))
+    $fLiving.set(String(c.living_idle_seconds || 25))
+    pluginCtx
+      .rest('/voices')
+      .then((r) => {
+        if (r) {
+          $voices.set({ current: String(r.current || ''), available: Array.isArray(r.available) ? r.available : [] })
+          if (!$fVoice.get() && r.current) $fVoice.set(String(r.current))
+        }
+      })
+      .catch(() => {})
+  }, [])
+
+  const save = () => {
+    const prev = $settings.get() || {}
+    const body = {
+      session: String($fSession.get() || '').trim(),
+      avatar: String($fAvatar.get() || 'herman'),
+      living_idle_seconds: Math.max(5, Math.min(3600, Number($fLiving.get()) || 25))
+    }
+    const v = String($fVoice.get() || '').trim()
+    if (v && v !== String(prev.voice || '') && v !== String(voices.current || '')) body.voice = v
+    pluginCtx
+      .rest('/settings', { method: 'PUT', body })
+      .then((r) => {
+        if (!r || !r.settings) {
+          $settingsMsg.set('Speichern fehlgeschlagen')
+          return
+        }
+        $settings.set(r.settings)
+        if (body.avatar && body.avatar !== (prev.avatar || 'herman')) $avatarKey.set($avatarKey.get() + 1)
+        $settingsMsg.set(r.voice_applied === false ? 'gespeichert · Stimme nicht übernommen: ' + (r.voice_error || '') : 'gespeichert ✓')
+      })
+      .catch((e) => $settingsMsg.set('Fehler: ' + String(e && e.message ? e.message : e)))
+  }
+
+  const sel = { fontSize: 12, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--ui-stroke-secondary)', background: 'transparent', color: 'inherit' }
+  const inp = { ...sel, width: '100%', boxSizing: 'border-box' }
+  const lbl = { fontSize: 11, opacity: 0.7 }
+
+  const voiceOpts = Array.from(new Set([fVoice, voices.current, ...voices.available].filter(Boolean)))
+
+  return jsxs('div', {
+    style: { padding: 10, fontSize: 12, color: 'var(--ui-text-secondary)', display: 'flex', flexDirection: 'column', gap: 10 },
+    children: [
+      jsxs('div', {
+        style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' },
+        children: [
+          jsx('span', { style: { fontWeight: 600 }, children: 'Einstellungen' }),
+          jsx('button', {
+            id: 'felix-settings-close',
+            style: { fontSize: 11, cursor: 'pointer' },
+            onClick: () => $settingsOpen.set(false),
+            children: 'Zurück zur Kamera'
+          })
+        ]
+      }),
+      jsxs('label', {
+        children: [
+          jsx('div', { style: lbl, children: 'Session (leer = aktive Session; sonst Session-ID pinnen)' }),
+          jsx('input', {
+            id: 'felix-set-session',
+            style: inp,
+            value: fSession,
+            placeholder: 'z. B. 20261224_…',
+            onChange: (e) => $fSession.set(e.target.value)
+          })
+        ]
+      }),
+      jsxs('label', {
+        children: [
+          jsx('div', { style: lbl, children: 'Avatar' }),
+          jsx('select', {
+            id: 'felix-set-avatar',
+            style: sel,
+            value: fAvatar,
+            onChange: (e) => $fAvatar.set(e.target.value),
+            children: [
+              jsx('option', { value: 'herman', children: 'Herman' }),
+              jsx('option', { value: 'hermine', children: 'Hermine' }),
+              jsx('option', { value: 'hermobot', children: 'Hermobot (Ladestation)' })
+            ]
+          })
+        ]
+      }),
+      jsxs('label', {
+        children: [
+          jsx('div', { style: lbl, children: 'Living-Mode nach … Sekunden Leerlauf (Standard 25)' }),
+          jsx('input', {
+            id: 'felix-set-living',
+            type: 'number',
+            min: 5,
+            max: 3600,
+            style: inp,
+            value: fLiving,
+            onChange: (e) => $fLiving.set(e.target.value)
+          })
+        ]
+      }),
+      jsxs('label', {
+        children: [
+          jsx('div', { style: lbl, children: `Stimme (aktuell: ${voices.current || cfg.voice || '—'})` }),
+          jsx('input', {
+            id: 'felix-set-voice',
+            style: inp,
+            value: fVoice,
+            list: 'felix-voice-list',
+            onChange: (e) => $fVoice.set(e.target.value)
+          }),
+          jsx('datalist', {
+            id: 'felix-voice-list',
+            children: voiceOpts.map((v) => jsx('option', { value: v }, v))
+          })
+        ]
+      }),
+      jsxs('div', {
+        style: { display: 'flex', gap: 6, flexWrap: 'wrap' },
+        children: [
+          jsx('button', {
+            id: 'felix-set-save',
+            style: { fontSize: 12, cursor: 'pointer' },
+            onClick: save,
+            children: 'Speichern'
+          }),
+          jsx('button', {
+            id: 'felix-set-room',
+            style: { fontSize: 12, cursor: 'pointer' },
+            onClick: () => {
+              $settingsOpen.set(false)
+              $edit.set(true)
+            },
+            children: 'Raum einrichten (Grundriss)'
+          })
+        ]
+      }),
+      jsx('div', { children: msg }),
+      jsx('div', {
+        style: { fontSize: 11, opacity: 0.6 },
+        children: 'STT/TTS: Hermes-Config (stt.* / tts.*), Raum-Layout per Grundriss.'
+      })
+    ]
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Raum-Layout: Boxen, Kollision, 2D-Grundriss-Editor                  */
+/* ------------------------------------------------------------------ */
+
+const ROOM_W = 4.8
+const ROOM_D = 7.6
+const RX0 = -2.4
+const RZ0 = -4.2
+
+/* local boxes of a module in world metres (AABB per box, yaw in 90° steps) */
+function itemBoxes(item, def, includeLow) {
+  const out = []
+  if (!def || !def.boxes) return out
+  const yaw = ((item.yaw || 0) * Math.PI) / 180
+  const c = Math.cos(yaw)
+  const s = Math.sin(yaw)
+  for (const b of def.boxes) {
+    const cx = b[0]
+    const cy = b[1]
+    const cz = b[2]
+    const w = b[3]
+    const h = b[4]
+    const d = b[5]
+    if (!includeLow && cy + h / 2 < 0.25) continue /* Teppich / Boden */
+    const wx = item.x + cx * c + cz * s
+    const wz = item.z - cx * s + cz * c
+    const hw = (Math.abs(c) * w + Math.abs(s) * d) / 2
+    const hd = (Math.abs(s) * w + Math.abs(c) * d) / 2
+    out.push({ x0: wx - hw, x1: wx + hw, z0: wz - hd, z1: wz + hd })
+  }
+  return out
+}
+
+function layoutIssues(items, defs) {
+  const issues = []
+  const boxes = []
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i]
+    const def = defs[it.key]
+    if (!def) continue
+    for (const bx of itemBoxes(it, def, false)) {
+      if (bx.x0 < -2.45 || bx.x1 > 2.45 || bx.z0 < -4.25 || bx.z1 > 3.45) issues.push({ kind: 'bounds', i })
+      boxes.push({ i, ...bx })
+    }
+  }
+  for (let a = 0; a < boxes.length; a++) {
+    for (let b = a + 1; b < boxes.length; b++) {
+      const A = boxes[a]
+      const B = boxes[b]
+      if (A.i === B.i) continue
+      if (Math.min(A.x1, B.x1) - Math.max(A.x0, B.x0) > 0.02 && Math.min(A.z1, B.z1) - Math.max(A.z0, B.z0) > 0.02) {
+        issues.push({ kind: 'overlap', a: A.i, b: B.i })
+      }
+    }
+  }
+  return issues
+}
+
+const drag = { i: -1, offX: 0, offZ: 0, svg: null }
+
+function svgPoint(e) {
+  const el = drag.svg
+  if (!el) return { x: 0, z: 0 }
+  const r = el.getBoundingClientRect()
+  return {
+    x: RX0 + ((e.clientX - r.left) / r.width) * ROOM_W,
+    z: RZ0 + ((e.clientY - r.top) / r.height) * ROOM_D
+  }
+}
+
+function snap(v) {
+  return Math.round(v / 0.05) * 0.05
+}
+
+function updateItem(i, patch) {
+  const next = $layout.get().map((it, k) => (k === i ? { ...it, ...patch } : it))
+  $layout.set(next)
+  $layoutMsg.set('')
+}
+
+function RoomEditor() {
+  const items = useValue($layout)
+  const defs = useValue($modDefs)
+  const sel = useValue($sel)
+  const msg = useValue($layoutMsg)
+
+  const issues = layoutIssues(items, defs)
+  const bad = new Set()
+  for (const it of issues) {
+    if (it.i != null) bad.add(it.i)
+    if (it.a != null) bad.add(it.a)
+    if (it.b != null) bad.add(it.b)
+  }
+
+  const onDown = (e, i) => {
+    drag.svg = e.currentTarget.ownerSVGElement
+    const pt = svgPoint(e)
+    const it = $layout.get()[i]
+    drag.i = i
+    drag.offX = pt.x - it.x
+    drag.offZ = pt.z - it.z
+    $sel.set(i)
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {}
+  }
+  const onMove = (e) => {
+    if (drag.i < 0) return
+    const pt = svgPoint(e)
+    updateItem(drag.i, { x: snap(pt.x - drag.offX), z: snap(pt.z - drag.offZ) })
+  }
+  const onUp = () => {
+    drag.i = -1
+  }
+
+  const S = 100 // 1 m = 100 viewBox units
+  const vw = ROOM_W * S
+  const vh = ROOM_D * S
+
+  const modKeys = Object.keys(defs).filter((k) => k !== 'Room' && k !== 'Light' && k !== 'Rug')
+  const selItem = sel >= 0 && sel < items.length ? items[sel] : null
+
+  const save = () => {
+    const clean = $layout.get().map((it) => ({ key: it.key, x: +Number(it.x).toFixed(3), z: +Number(it.z).toFixed(3), yaw: it.yaw || 0 }))
+    pluginCtx
+      .rest('/settings', { method: 'PUT', body: { layout: clean } })
+      .then(() => {
+        $layoutMsg.set('gespeichert ✓')
+        postScene({ t: 'layout', items: clean })
+      })
+      .catch((e) => $layoutMsg.set('Speichern fehlgeschlagen: ' + String(e && e.message ? e.message : e)))
+  }
+
+  return jsxs('div', {
+    style: { padding: 10, fontSize: 11, color: 'var(--ui-text-secondary)', display: 'flex', flexDirection: 'column', gap: 8 },
+    children: [
+      jsxs('div', {
+        style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 },
+        children: [
+          jsx('span', { style: { fontWeight: 600 }, children: 'Raum einrichten' }),
+          jsx('button', {
+            id: 'felix-edit-close',
+            style: { fontSize: 11, cursor: 'pointer' },
+            onClick: () => $edit.set(false),
+            children: 'Zurück zur Kamera'
+          })
+        ]
+      }),
+      jsx('svg', {
+        ref: (el) => {
+          drag.svg = el
+        },
+        viewBox: `0 0 ${vw} ${vh}`,
+        style: { width: '100%', height: 'auto', display: 'block', background: 'var(--ui-bg-editor)', border: '1px solid var(--ui-stroke-secondary)', borderRadius: 6, touchAction: 'none' },
+        onPointerMove: onMove,
+        onPointerUp: onUp,
+        onPointerCancel: onUp,
+        children: [
+          jsx('rect', { x: 0, y: 0, width: vw, height: vh, fill: 'transparent', stroke: 'var(--ui-stroke-secondary)', strokeWidth: 1 }, 'room'),
+          ...[0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4].map((m) =>
+            jsx('line', { x1: 0, x2: vw, y1: m * S, y2: m * S, stroke: 'var(--ui-stroke-secondary)', strokeOpacity: 0.25, strokeWidth: 0.5 }, 'gz' + m)
+          ),
+          ...items.map((it, i) => {
+            const def = defs[it.key]
+            const rects = itemBoxes(it, def, true)
+            const isSel = i === sel
+            const isBad = bad.has(i)
+            const stroke = isBad ? '#e5484d' : isSel ? 'var(--ui-accent)' : 'var(--ui-text-quaternary)'
+            return jsxs(
+              'g',
+              {
+                style: { cursor: 'grab' },
+                onPointerDown: (e) => onDown(e, i),
+                children: [
+                  ...rects.map((r, k) =>
+                    jsx(
+                      'rect',
+                      {
+                        x: (r.x0 - RX0) * S,
+                        y: (r.z0 - RZ0) * S,
+                        width: (r.x1 - r.x0) * S,
+                        height: (r.z1 - r.z0) * S,
+                        fill: isSel ? 'var(--ui-accent)' : 'var(--ui-text-quaternary)',
+                        fillOpacity: isSel ? 0.25 : 0.14,
+                        stroke,
+                        strokeWidth: isSel ? 1.5 : 0.8,
+                        rx: 1
+                      },
+                      'r' + k
+                    )
+                  ),
+                  jsx('text', {
+                    x: (it.x - RX0) * S,
+                    y: (it.z - RZ0) * S,
+                    fontSize: 9,
+                    textAnchor: 'middle',
+                    fill: 'var(--ui-text-secondary)',
+                    style: { pointerEvents: 'none', userSelect: 'none' },
+                    children: it.key
+                  })
+                ]
+              },
+              i + ':' + it.key
+            )
+          })
+        ]
+      }),
+      selItem
+        ? jsxs('div', {
+            style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
+            children: [
+              jsx('span', { style: { fontWeight: 600 }, children: `${selItem.key}  (${Number(selItem.x).toFixed(2)}, ${Number(selItem.z).toFixed(2)}) ${selItem.yaw || 0}°` }),
+              jsx('button', {
+                id: 'felix-edit-rot',
+                style: { fontSize: 11, cursor: 'pointer' },
+                onClick: () => updateItem(sel, { yaw: (((selItem.yaw || 0) + 90) % 360) }),
+                children: '↻ 90°'
+              }),
+              jsx('button', {
+                id: 'felix-edit-del',
+                style: { fontSize: 11, cursor: 'pointer' },
+                onClick: () => {
+                  $layout.set($layout.get().filter((_, k) => k !== sel))
+                  $sel.set(-1)
+                },
+                children: 'Entfernen'
+              })
+            ]
+          })
+        : jsx('div', { style: { opacity: 0.7 }, children: 'Möbel antippen/anziehen zum Verschieben' }),
+      jsxs('div', {
+        style: { display: 'flex', gap: 6, alignItems: 'center' },
+        children: [
+          jsx('select', {
+            id: 'felix-edit-add',
+            value: '',
+            onChange: (e) => {
+              const key = e.target.value
+              if (!key) return
+              const next = $layout.get().concat([{ key, x: 0, z: 0.2, yaw: 0 }])
+              $layout.set(next)
+              $sel.set(next.length - 1)
+            },
+            children: [
+              jsx('option', { value: '', children: 'Modul hinzufügen …' }),
+              ...modKeys.map((k) => jsx('option', { value: k, children: k }, k))
+            ]
+          })
+        ]
+      }),
+      issues.length
+        ? jsx('div', { style: { color: '#e5484d' }, children: `Konflikte: ${issues.length} (rot markiert) — Überlappung oder Wand` })
+        : jsx('div', { style: { opacity: 0.7 }, children: 'Keine Konflikte' }),
+      jsxs('div', {
+        style: { display: 'flex', gap: 6, alignItems: 'center', justifyContent: 'space-between' },
+        children: [
+          jsx('button', {
+            id: 'felix-edit-save',
+            style: { fontSize: 11, cursor: 'pointer' },
+            onClick: save,
+            children: 'Übernehmen'
+          }),
+          jsx('span', { children: msg })
+        ]
+      })
+    ]
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Pane: 3D-Szene (iframe srcDoc) + Meeting-Overlay                    */
+/* ------------------------------------------------------------------ */
+
+function AvatarPane() {
+  const meeting = useValue($meeting)
+  const phase = useValue($phase)
+  const chat = useValue($chat)
+  const draft = useValue($draft)
+  const mutedUser = useValue($mutedUser)
+  const mutedAgent = useValue($mutedAgent)
+  const micId = useValue($micId)
+  const spkId = useValue($spkId)
+  const dv = useValue($devices)
+  const mics = dv.mics
+  const spks = dv.spks
+  const sceneHtml = useValue($sceneHtml)
+  const sceneStatus = useValue($sceneStatus)
+  const sceneErr = useValue($sceneErr)
+  const voiceMsg = useValue($voiceMsg)
+
+  const editing = useValue($edit)
+  const settingsOpen = useValue($settingsOpen)
+  const info = useValue($sceneInfo)
+  const avatarKey = useValue($avatarKey)
+  const away = info.walking || (info.station && info.station !== 'desk') || phase === 'living'
+  const frameRef = { current: null }
+  useEffect(() => {
+    const el = frameRef.current
+    if (el) registerFrame(el)
+    return () => {
+      if (el) unregisterFrame(el)
+    }
+  }, [sceneHtml, avatarKey])
+
+  const send = () => {
+    const text = String($draft.get() || '').trim()
+    if (!text) return
+    $draft.set('')
+    const sid = watchedSessionId()
+    safeSubmit(sid, text).then((ok) => {
+      if (ok) $chat.set([...$chat.get(), { who: 'user', text }])
+    })
+  }
+
+  if (settingsOpen) {
+    return jsx('div', { style: { height: '100%', overflowY: 'auto' }, children: jsx(SettingsPanel, {}) })
+  }
+  if (editing) {
+    return jsx('div', { style: { height: '100%', overflowY: 'auto' }, children: jsx(RoomEditor, {}) })
+  }
+
+  return jsxs('div', {
+    style: { position: 'relative', display: 'flex', flexDirection: 'column', height: '100%', minHeight: 240 },
+    children: [
+      sceneHtml
+        ? jsx(
+            'iframe',
+            {
+              title: 'Room',
+              srcDoc: sceneHtml,
+              ref: (el) => {
+                frameRef.current = el
+              },
+              style: { flex: '1 1 auto', width: '100%', border: 0, display: 'block', minHeight: 160 }
+            },
+            'felix-iframe-' + avatarKey
+          )
+        : jsx('div', {
+            style: {
+              flex: '1 1 auto',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 12,
+              opacity: 0.7
+            },
+            children: sceneErr || sceneStatus
+          }),
+      jsxs('div', {
+        style: {
+          position: 'absolute',
+          left: 8,
+          right: 8,
+          bottom: 8,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+          pointerEvents: 'none'
+        },
+        children: [
+          jsxs('div', {
+            style: {
+              pointerEvents: 'auto',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              fontSize: 11,
+              color: 'var(--ui-text-secondary)'
+            },
+            children: [
+              jsx('span', {
+                title: voiceMsg || '',
+                children: `Phase: ${phaseLabel(phase)}${meeting ? '' : ' · Meeting aus'}${voiceMsg ? ' · ' + voiceMsg.slice(0, 60) : ''}${sceneErr ? ' · ' + sceneErr : ''}`
+              }),
+              jsxs('span', {
+                style: { display: 'inline-flex', gap: 6, flexWrap: 'wrap' },
+                children: [
+                  jsx('button', {
+                    id: 'felix-edit-open',
+                    style: { fontSize: 11, cursor: 'pointer' },
+                    onClick: () => $edit.set(true),
+                    children: 'Grundriss'
+                  }),
+                  jsx('button', {
+                    id: 'felix-window-close',
+                    title: 'Fenster schließen',
+                    style: { fontSize: 11, cursor: 'pointer' },
+                    onClick: () => closeFelixWorkspace(),
+                    children: '✕ Fenster'
+                  }),
+                  jsx('button', {
+                    id: 'felix-settings-open',
+                    style: { fontSize: 11, cursor: 'pointer' },
+                    onClick: () => $settingsOpen.set(true),
+                    children: 'Einstellungen'
+                  }),
+                  meeting
+                    ? jsx('button', {
+                        id: 'felix-mute-user',
+                        style: { fontSize: 11, cursor: 'pointer' },
+                        onClick: () => {
+                          const next = !$mutedUser.get()
+                          $mutedUser.set(next)
+                          if (next) abortRec()
+                        },
+                        children: mutedUser ? '🔇 Mic aus' : '🎤 Mic an'
+                      })
+                    : jsx('button', {
+                        id: 'felix-meet-start-pane',
+                        style: { fontSize: 11, cursor: 'pointer' },
+                        onClick: () => startMeeting(),
+                        children: '▶ Meeting starten'
+                      }),
+                  jsx('button', {
+                    id: 'felix-mute-agent',
+                    style: { fontSize: 11, cursor: 'pointer' },
+                    onClick: () => {
+                      const next = !$mutedAgent.get()
+                      $mutedAgent.set(next)
+                      if (next) stopSpeech()
+                    },
+                    children: mutedAgent ? '🔇 Agent stumm' : '🔊 Agent laut'
+                  }),
+                  meeting
+                    ? jsx('button', {
+                        id: 'felix-meet-stop',
+                        style: { fontSize: 11, cursor: 'pointer' },
+                        onClick: () => {
+                          $meeting.set(false)
+                          stopMeetingAudio()
+                        },
+                        children: '■ Beenden'
+                      })
+                    : null
+                ]
+              })
+            ]
+          }),
+          jsx('div', {
+            style: {
+              pointerEvents: 'auto',
+              maxHeight: 96,
+              overflowY: 'auto',
+              fontSize: 12,
+              color: 'var(--ui-text-secondary)',
+              opacity: away ? 0.55 : 1
+            },
+            children: chat.map((m, i) =>
+              jsx('div', { style: { opacity: m.dim || away ? 0.55 : 1 }, children: `${m.who === 'user' ? 'Du' : 'Agent'}: ${m.text}` }, i)
+            )
+          }),
+          jsxs('div', {
+            style: { pointerEvents: 'auto', display: 'flex', gap: 6 },
+            children: [
+              jsx('input', {
+                id: 'felix-meet-input',
+                value: draft,
+                placeholder: away ? 'Agent ist unterwegs …' : 'Nachricht schreiben …',
+                onChange: (e) => $draft.set(e.target.value),
+                onKeyDown: (e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) send()
+                },
+                style: {
+                  flex: '1 1 auto',
+                  padding: '5px 8px',
+                  fontSize: 12,
+                  borderRadius: 6,
+                  border: '1px solid var(--ui-stroke-secondary)',
+                  background: 'transparent',
+                  color: 'inherit'
+                }
+              }),
+              jsx('button', { id: 'felix-meet-send', style: { fontSize: 12 }, onClick: send, children: 'Senden' })
+            ]
+          }),
+          jsxs('div', {
+            style: { pointerEvents: 'auto', display: 'flex', gap: 6, fontSize: 11 },
+            children: [
+              jsx('select', {
+                id: 'felix-meet-mic-2',
+                value: micId,
+                onChange: (e) => {
+                  $micId.set(e.target.value)
+                  if ($meeting.get()) void startMic()
+                },
+                children: mics.map((x) => jsx('option', { value: x.id, children: x.label }, x.id))
+              }),
+              jsx('select', {
+                id: 'felix-meet-spk-2',
+                value: spkId,
+                onChange: (e) => $spkId.set(e.target.value),
+                children: spks.map((x) => jsx('option', { value: x.id, children: x.label }, x.id))
+              })
+            ]
+          })
+        ]
+      })
+    ]
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Event-Bridge: Session-Events -> Phase; Iframe-Assets               */
+/* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/* Living-Mode + Anker-Semantik (T-015 / T-014 / T-016)                */
+/* ------------------------------------------------------------------ */
+
+let livingTimer = null
+let livingNext = null
+let livingRunning = false
+let livingTarget = ''
+let livingEatAt = 0
+let livingDwellMs = 10000
+let livingSince = 0
+
+function sendGo(station) {
+  if (!station) return
+  postScene({ t: 'cmd', name: 'go', value: station })
+}
+
+function stopLiving() {
+  if (livingNext) clearInterval(livingNext)
+  livingNext = null
+  livingTarget = ''
+  livingSince = 0
+  if (!livingRunning) return
+  livingRunning = false
+  if ($phase.get() === 'living') {
+    $phase.set('idle')
+    postScene({ t: 'phase', value: 'idle' })
+  }
+  sendGo('desk')
+}
+
+/* 'roam' = zufälliger freier Punkt im Raum (kein Anker) — wahlloses Umherwandern */
+const LIVING_PLACES = ['window', 'stove', 'bed', 'files', 'dining', 'roam']
+
+function sleepStation() {
+  return (($settings.get() || {}).avatar || 'herman') === 'hermobot' ? 'dock' : 'bed'
+}
+
+function isSleepStation(st) {
+  return st === 'bed' || st === 'dock'
+}
+
+function pickLivingStation() {
+  let options = LIVING_PLACES.filter((x) => x !== livingTarget)
+  /* Riva lädt statt zu schlafen (Ladestation): bed -> dock */
+  if (sleepStation() === 'dock') options = options.map((x) => (x === 'bed' ? 'dock' : x))
+  const st = options[Math.floor(Math.random() * options.length)]
+  livingTarget = st
+  livingSince = 0
+  /* Wartezeit am Ziel: Bett = Schlaf, 1–3 Stunden; sonst 9–12 s.
+     Jedes Session-Event weckt ihn (touchActivity -> stopLiving -> zurück an den Desk). */
+  livingDwellMs = isSleepStation(st)
+    ? (60 + Math.random() * 120) * 60 * 1000
+    : st === 'roam'
+      ? 7000 + Math.random() * 5000
+      : st === 'dining'
+        ? 20000 + Math.random() * 20000 /* am Tisch sitzen + essen */
+        : 9000 + Math.random() * 3000
+  livingEatAt = 0
+  sendGo(st)
+}
+
+function livingStep() {
+  if (!livingRunning) return
+  if ($phase.get() !== 'living') return
+  const info = $sceneInfo.get()
+  if (!livingTarget) {
+    pickLivingStation()
+    return
+  }
+  if (info.walking) {
+    livingSince = 0
+    return
+  }
+  if (info.station === livingTarget) {
+    if (!livingSince) {
+      livingSince = Date.now()
+      /* Aufenthaltsdauer aus der Clip-Länge: Station max. 1–2 Wiederholungen
+         (Schublade auf/zu nicht endlos), Bett bleibt der Langschlaf. */
+      if (!isSleepStation(livingTarget) && livingTarget !== 'roam' && livingTarget !== 'dining') {
+        const dur = Number(info.loopDur) || 0
+        if (dur > 0.2) {
+          /* Kochen ist ein Sonderfall: länger rühren (6–10 Cook-Loops ≈ 25–45 s),
+             sonst 1–2 Wiederholungen (Schublade auf/zu, Fensterblick …). */
+          const reps = livingTarget === 'stove' ? 6 + Math.floor(Math.random() * 5) : 1 + Math.floor(Math.random() * 2)
+          livingDwellMs = Math.round(dur * 1000 * reps + 600)
+        }
+      }
+    }
+    /* Am Esstisch: nach 4 s einmal DiningEat, dann weiter sitzen */
+    if (livingTarget === 'dining' && info.loop === 'DiningIdle' && !livingEatAt) livingEatAt = Date.now() + 4000
+    if (livingTarget === 'dining' && livingEatAt && Date.now() >= livingEatAt) {
+      livingEatAt = 0
+      postScene({ t: 'cmd', name: 'eat', value: '' })
+    }
+    if (Date.now() - livingSince >= livingDwellMs) pickLivingStation()
+  } else {
+    /* Ziel nicht angekommen/erreichbar (z. B. Anker zugestellt) -> nach 4 s neu wählen */
+    if (!livingSince) livingSince = Date.now()
+    if (Date.now() - livingSince >= 4000) pickLivingStation()
+  }
+}
+
+function startLiving() {
+  if (livingRunning) return
+  livingRunning = true
+  $phase.set('living')
+  sendEmote('yawn')
+  livingTarget = ''
+  livingSince = 0
+  livingNext = setInterval(livingStep, 1000)
+  livingStep()
+}
+
+const LIVING_IDLE_SECONDS = 25
+
+function livingIdleMs() {
+  const sec = Number(($settings.get() || {}).living_idle_seconds)
+  return Math.max(5, Number.isFinite(sec) && sec > 0 ? sec : LIVING_IDLE_SECONDS) * 1000
+}
+
+function touchActivity() {
+  if (livingRunning) stopLiving()
+  if (livingTimer) clearTimeout(livingTimer)
+  livingTimer = setTimeout(startLiving, livingIdleMs())
+  return true
+}
+
+/* Meeting-Idle: wenn eine Weile nichts passiert (nach dem Sprechen), steht
+   Felix auf und geht an eine Station (Fenster/Akten/Küche). Jedes Event bricht
+   das ab; message.start schickt ihn zurück an den Schreibtisch. */
+function sendEmote(name) {
+  postScene({ t: 'cmd', name: 'emote', value: name })
+}
+
+function emoteForError(prefix) {
+  if (String(prefix || '').indexOf('TTS') >= 0) sendEmote('sad')
+  else sendEmote('sad')
+}
+
+/* Werkzeug -> Anker-Station (symbolisch: Akten=Arbeit an Notizen/Memory,
+   Küche=Skills, Rohrpost=IOWAP/Delegation, Fenster=Web/Pause). */
+const TOOL_STATIONS = [
+  [/^skills?_/i, 'stove'],
+  [/^(memory|session_search|todo)/i, 'files'],
+  [/iowap|delegate|subagent|spawn/i, 'tube'],
+  [/^(web_|browse|firecrawl|playwright|browser)/i, 'window'],
+  [/^(read_file|write_file|patch|search_files|list_dir|list_files|glob|grep|terminal|bash|exec)/i, 'files'],
+  [/(_file|_files|_dir)$/i, 'files']
+]
+
+function stationForTool(name) {
+  for (const [re, st] of TOOL_STATIONS) if (re.test(String(name || ''))) return st
+  return ''
+}
+
+function bindEvents(ctx) {
+  const disposers = []
+  let timer = null
+  const setPhase = (p) => {
+    if ($phase.get() === p) return
+    $phase.set(p)
+    postScene({ t: 'phase', value: p })
+  }
+  const bump = (p, ms) => {
+    setPhase(p)
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => setPhase('idle'), ms)
+  }
+
+  touchActivity()
+
+  disposers.push(
+    host.onEvent('message.start', (ev) => {
+      if (!matchSession(ev)) return
+      touchActivity()
+      streamBegin()
+      bump('thinking', 20000)
+      const info = $sceneInfo.get()
+      if (info.walking || (info.station && info.station !== 'desk')) sendGo('desk')
+    }),
+    host.onEvent('message.delta', (ev) => {
+      if (!matchSession(ev)) return
+      touchActivity()
+      const p = (ev && ev.payload) || {}
+      if (typeof p.text === 'string') streamDelta(p.text)
+      bump('working', 8000)
+    }),
+    host.onEvent('thinking.delta', (ev) => matchSession(ev) && touchActivity() && bump('thinking', 8000)),
+    host.onEvent('reasoning.delta', (ev) => matchSession(ev) && touchActivity() && bump('thinking', 8000)),
+    host.onEvent('tool.start', (ev) => {
+      if (!matchSession(ev)) return
+      touchActivity()
+      bump('working', 8000)
+      const p = (ev && ev.payload) || {}
+      const name = String(p.name || (p.tool && p.tool.name) || p.toolName || '')
+      const st = stationForTool(name)
+      if (st && $meeting.get()) sendGo(st)
+    }),
+    host.onEvent('tool.generating', (ev) => matchSession(ev) && touchActivity() && bump('working', 8000)),
+    host.onEvent('tool.complete', (ev) => matchSession(ev) && touchActivity() && bump('working', 4000)),
+    host.onEvent('message.complete', (ev) => {
+      if (!matchSession(ev)) return
+      touchActivity()
+      const payload = (ev && ev.payload) || {}
+      const text = typeof payload.text === 'string' ? payload.text : ''
+      const finalText = streamFinish(text)
+      if ($meeting.get() && finalText) {
+        void speak(finalText)
+      } else {
+        bump('speaking', 3000)
+      }
+    })
+  )
+
+  disposers.push(
+    host.onEvent('plugin.meet-your-agent.meet.open', () => {
+      $meetOpen.set(true)
+    })
+  )
+
+  const onMessage = (ev) => {
+    const d = ev.data
+    if (!d || typeof d !== 'object') return
+    let from = null
+    for (const f of sceneFrames) {
+      if (f && f.contentWindow === ev.source) {
+        from = f
+        break
+      }
+    }
+    if (!from) return
+    if (d.t === 'scene.ready') {
+      paneFrame = from
+      sendSceneInit()
+    } else if (d.t === 'asset.request') {
+      ctx
+        .rest('/asset?name=' + encodeURIComponent(d.name))
+        .then((r) => postScene({ t: 'asset.reply', id: d.id, b64: r.b64 }, ev.source))
+        .catch((e) => postScene({ t: 'asset.reply', id: d.id, error: String(e && e.message ? e.message : e) }, ev.source))
+    } else if (d.t === 'scene.built') {
+      $sceneStatus.set('geladen')
+    } else if (d.t === 'scene.state') {
+      $sceneInfo.set({
+        station: String(d.station || ''),
+        walking: !!d.walking,
+        phase: String(d.phase || ''),
+        loop: String(d.loop || ''),
+        loopDur: Number(d.loopDur) || 0
+      })
+    } else if (d.t === 'scene.error') {
+      $sceneErr.set(String(d.message || 'Szene-Fehler'))
+    }
+  }
+  if (typeof window !== 'undefined') window.addEventListener('message', onMessage)
+
+  ctx.onDispose(() => {
+    for (const dsp of disposers) {
+      try {
+        if (dsp) dsp()
+      } catch {
+        /* keinop */
+      }
+    }
+    if (timer) clearTimeout(timer)
+    if (livingTimer) clearTimeout(livingTimer)
+    if (livingNext) clearTimeout(livingNext)
+    if (typeof window !== 'undefined') window.removeEventListener('message', onMessage)
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Plugin export                                                       */
+/* ------------------------------------------------------------------ */
+
+export default {
+  id: ID,
+  name: 'Meet Your Agent',
+  register(ctx) {
+    pluginCtx = ctx
+    bindEvents(ctx)
+    void loadBootstrap(ctx)
+
+    /* Das Raum-Fenster läuft über host.openWorkspace (Tab mit Schließen-Knopf).
+       Die alte Zone-Pane nur noch als Fallback für App-Builds ohne openWorkspace —
+       sie erzeugte sonst doppelte Szenen-Frames und wiederhergestellte Alt-Tabs. */
+    if (typeof host.openWorkspace !== 'function') {
+      ctx.register({
+        id: 'pane',
+        area: PANES_AREA,
+        title: 'Meet Your Agent',
+        data: { placement: 'right', width: '380px' },
+        render: () => jsx(AvatarPane, {})
+      })
+    }
+
+    ctx.register({
+      id: 'chip',
+      area: STATUSBAR_AREAS.right,
+      render: () => jsx(MeetChip, {})
+    })
+
+    ctx.register({
+      id: 'window-close',
+      area: PALETTE_AREA,
+      data: {
+        id: 'meet-your-agent.window.close',
+        label: 'Meet Your Agent: Fenster schließen',
+        keywords: ['meet', 'fenster', 'schließen', 'close', 'window', 'avatar'],
+        run: () => closeFelixWorkspace()
+      }
+    })
+
+    ctx.register({
+      id: 'meet',
+      area: PALETTE_AREA,
+      data: {
+        id: 'meet-your-agent.meet',
+        label: 'Meet Your Agent: Meeting starten',
+        keywords: ['meet', 'agent', 'avatar', 'meeting'],
+        run: () => {
+          openFelixWorkspace()
+          $meetOpen.set(true)
+        }
+      }
+    })
+  }
+}
+
+/* test hook (inert in the app — the loader uses the default export only) */
+export const __test = { $settingsOpen, $settings, $edit, $chat, $phase, $settingsMsg, cleanForSpeech, splitSentences }

@@ -1,0 +1,11 @@
+name: meet-your-agent
+label: Meet Your Agent
+version: 0.3.0
+description: "3D room for your agent in the Hermes Desktop: /meet opens a meeting with a webcam-like view into the room, STT/TTS, chat transcript, live status, authored furniture and a living mode; room, avatar, voice and session are configurable. No extra service on the client."
+author: Kesuek
+kind: desktop
+license: MIT
+tags: [desktop, avatar, meeting, voice, 3d]
+provides_tools: []
+provides_hooks: []
+requires_env: []

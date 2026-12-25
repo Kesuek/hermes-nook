@@ -1,0 +1,172 @@
+{
+ "coordinateSystem": "glTF +Y up, meters",
+ "fps": 24,
+ "actors": [
+  "Felix.glb",
+  "Nous-Girl.glb"
+ ],
+ "actions": {
+  "Sit": {
+   "seconds": 5.083333,
+   "frames": 123
+  },
+  "StandUp": {
+   "seconds": 5.75,
+   "frames": 139
+  },
+  "StartTyping": {
+   "seconds": 3.083333,
+   "frames": 75
+  },
+  "Type": {
+   "seconds": 1.666667,
+   "frames": 41
+  },
+  "LeanBack": {
+   "seconds": 2.75,
+   "frames": 67
+  },
+  "Relax": {
+   "seconds": 1.541667,
+   "frames": 38
+  },
+  "Lie": {
+   "seconds": 6.5,
+   "frames": 157
+  },
+  "Sleep": {
+   "seconds": 2.333333,
+   "frames": 57
+  },
+  "GetUp": {
+   "seconds": 6.833333,
+   "frames": 165
+  },
+  "TakeSpoon": {
+   "seconds": 2.083333,
+   "frames": 51
+  },
+  "Cook": {
+   "seconds": 4.125,
+   "frames": 100
+  },
+  "ReleaseSpoon": {
+   "seconds": 2.0,
+   "frames": 49
+  },
+  "Rummage": {
+   "seconds": 5.458333,
+   "frames": 132
+  },
+  "TubeUse": {
+   "seconds": 5.458333,
+   "frames": 132
+  },
+  "LookOut": {
+   "seconds": 2.625,
+   "frames": 64
+  },
+  "Ponder": {
+   "seconds": 1.375,
+   "frames": 34
+  },
+  "Wave": {
+   "seconds": 2.5,
+   "frames": 61
+  },
+  "Walk": {
+   "seconds": 1.0,
+   "frames": 25
+  },
+  "WaveArm": {
+   "seconds": 2.0,
+   "frames": 49
+  },
+  "CouchSit": {
+   "seconds": 1.75,
+   "frames": 43
+  },
+  "CouchIdle": {
+   "seconds": 4.0,
+   "frames": 97
+  },
+  "CouchUp": {
+   "seconds": 1.75,
+   "frames": 43
+  },
+  "DiningSit": {
+   "seconds": 1.75,
+   "frames": 43
+  },
+  "DiningIdle": {
+   "seconds": 4.0,
+   "frames": 97
+  },
+  "DiningUp": {
+   "seconds": 1.75,
+   "frames": 43
+  },
+  "DiningEat": {
+   "seconds": 4.0,
+   "frames": 97
+  }
+ },
+ "modules": {
+  "Kitchen": [
+   "TakeSpoon",
+   "Cook",
+   "ReleaseSpoon"
+  ],
+  "Fridge": [],
+  "Cabinet": [
+   "Rummage"
+  ],
+  "Tube": [
+   "TubeUse"
+  ],
+  "Bed": [
+   "Lie",
+   "Sleep",
+   "GetUp"
+  ],
+  "Nightstand": [],
+  "Desk": [],
+  "DeskChair": [
+   "Sit",
+   "StandUp",
+   "StartTyping",
+   "Type",
+   "LeanBack",
+   "Relax"
+  ],
+  "Rug": [],
+  "Room": [],
+  "Light": [],
+  "Couch": [],
+  "DiningTable": [],
+  "Chair": [
+   "DiningSit",
+   "DiningUp"
+  ],
+  "PlaceSetting": [],
+  "Spoon": [
+   "DiningSit",
+   "DiningUp",
+   "DiningEat"
+  ],
+  "DiningGroup": [
+   "DiningSit_L1",
+   "DiningUp_L1",
+   "DiningEat_L1",
+   "DiningSit_L2",
+   "DiningUp_L2",
+   "DiningEat_L2",
+   "DiningSit_R1",
+   "DiningUp_R1",
+   "DiningEat_R1",
+   "DiningSit_R2",
+   "DiningUp_R2",
+   "DiningEat_R2"
+  ]
+ }
+}

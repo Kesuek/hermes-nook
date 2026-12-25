@@ -1,0 +1,54 @@
+{
+ "file": "Dock.glb",
+ "pos": [
+  -1.66,
+  0,
+  -3.47
+ ],
+ "yaw": 0,
+ "boxes": [
+  [
+   0,
+   1,
+   0,
+   1.43,
+   2,
+   1.09
+  ]
+ ],
+ "anchors": {
+  "A10_Zugang": [
+   0,
+   0,
+   1.05,
+   0
+  ],
+  "A10_Root": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "A10_Ruhe": [
+   0,
+   0.101,
+   0,
+   0
+  ]
+ },
+ "sequence": [
+  "DockEnter",
+  "DockIn",
+  "ChargeIdle",
+  "DockOut",
+  "DockExit"
+ ],
+ "loop": "ChargeIdle",
+ "timeSeconds": {
+  "DockEnter": 3,
+  "DockIn": 2,
+  "ChargeIdle": 4,
+  "DockOut": 2,
+  "DockExit": 3
+ }
+}
