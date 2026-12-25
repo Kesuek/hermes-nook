@@ -58,7 +58,8 @@ const $meetSession = atom('') // session id watched by the running meeting ('' =
 const $settings = atom({}) // backend settings (session pin, tts/stt flags, voice)
 const $settingsOpen = atom(false) // Einstellungen-Panel im Pane
 const $sceneInfo = atom({ station: '', walking: false, phase: '', loop: '', loopDur: 0 }) // letzte scene.state-Meldung
-const $voices = atom({ current: '', available: [] })
+const $voices = atom({ current: '', available: [], provider: '' })
+const $fVoice = atom('')
 const $settingsMsg = atom('')
 const $fSession = atom('')
 const $fAvatar = atom('herman')
@@ -944,6 +945,7 @@ function SettingsPanel() {
   const t = usePluginI18n(ID)
   const cfg = useValue($settings)
   const voices = useValue($voices)
+  const fVoice = useValue($fVoice)
   const msg = useValue($settingsMsg)
   const fSession = useValue($fSession)
   const fAvatar = useValue($fAvatar)
@@ -958,12 +960,15 @@ function SettingsPanel() {
       .rest('/voices')
       .then((r) => {
         if (r) {
+          const cur = String(r.current || '')
+          const avail = Array.isArray(r.available) ? r.available.filter(Boolean) : []
           $voices.set({
-            current: String(r.current || ''),
+            current: cur,
             provider: String(r.provider || ''),
-            available: Array.isArray(r.available) ? r.available : [],
+            available: avail.length ? avail : (cur ? [cur] : []),
             error: String(r.error || '')
           })
+          $fVoice.set(cur || (avail[0] || ''))
         }
       })
       .catch(() => {})
@@ -976,6 +981,8 @@ function SettingsPanel() {
       avatar: String($fAvatar.get() || 'herman'),
       living_idle_seconds: Math.max(5, Math.min(3600, Number($fLiving.get()) || 25))
     }
+    const v = String($fVoice.get() || '').trim()
+    if (v && v !== String(voices.current || '')) body.voice = v
     pluginCtx
       .rest('/settings', { method: 'PUT', body })
       .then((r) => {
@@ -985,7 +992,7 @@ function SettingsPanel() {
         }
         $settings.set(r.settings)
         if (body.avatar && body.avatar !== (prev.avatar || 'herman')) $avatarKey.set($avatarKey.get() + 1)
-        $settingsMsg.set('gespeichert ✓')
+        $settingsMsg.set(r.voice_applied === false ? 'gespeichert · Stimme nicht übernommen: ' + (r.voice_error || '') : 'gespeichert ✓')
       })
       .catch((e) => $settingsMsg.set(tr('errorPrefix') + String(e && e.message ? e.message : e)))
   }
@@ -1051,13 +1058,17 @@ function SettingsPanel() {
           })
         ]
       }),
-      jsxs('div', {
+      jsxs('label', {
         children: [
           jsx('div', { style: lbl, children: t('voiceLabel', voices.current || '—') }),
-          jsx('div', {
+          jsx('select', {
             id: 'felix-set-voice',
-            style: { fontSize: 12, opacity: 0.85 },
-            children: voices.provider ? String(voices.current || '—') + ' · ' + voices.provider : String(voices.current || '—')
+            style: sel,
+            value: fVoice,
+            onChange: (e) => $fVoice.set(e.target.value),
+            children: Array.from(new Set([voices.current, ...(voices.available || []), fVoice].filter(Boolean))).map((v) =>
+              jsx('option', { value: v }, v === voices.current ? v + ' ' + t('voiceDefaultMark') : v)
+            )
           }),
           voices.error ? jsx('div', { style: { fontSize: 11, color: 'var(--ui-danger, #e66)' }, children: voices.error }) : null
         ]
@@ -1917,7 +1928,8 @@ export default {
         avatar: 'Avatar',
         hermobotLabel: 'Hermobot (charging dock)',
         livingIdle: 'Living mode after … seconds idle (default 25)',
-        voiceLabel: (v) => `Voice (from Hermes: ${v})`,
+        voiceLabel: (v) => `Voice (Hermes: ${v})`,
+    voiceDefaultMark: '(Hermes default)',
         save: 'Save',
         roomEditOpen: 'Edit room (floor plan)',
         settingsHint: 'STT/TTS: Hermes config (stt.* / tts.*), room layout via floor plan.',
@@ -1983,7 +1995,8 @@ export default {
         avatar: 'Avatar',
         hermobotLabel: 'Hermobot (Ladestation)',
         livingIdle: 'Living-Mode nach … Sekunden Leerlauf (Standard 25)',
-        voiceLabel: (v) => `Stimme (aus Hermes: ${v})`,
+        voiceLabel: (v) => `Stimme (Hermes: ${v})`,
+    voiceDefaultMark: '(Hermes-Standard)',
         save: 'Speichern',
         roomEditOpen: 'Raum einrichten (Grundriss)',
         settingsHint: 'STT/TTS: Hermes-Config (stt.* / tts.*), Raum-Layout per Grundriss.',
