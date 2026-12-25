@@ -92,7 +92,7 @@ window.addEventListener('message', (ev) => {
     else p.resolve(b64ToArrayBuffer(d.b64))
   } else if (d.t === 'scene.init') {
     if (state.built) return
-    build(d.modules, d.einrichtung, d.aktionen, d.avatar).catch(fail)
+    build(d.modules, d.einrichtung, d.aktionen, d.avatar, d.avatarFile).catch(fail)
   } else if (d.t === 'layout') {
     if (state.built) applyLayout(d.items).catch(fail)
   } else if (d.t === 'phase') {
@@ -747,7 +747,7 @@ function stepWalker(dt) {
 
 let modulesData = null
 
-async function build(modules, einrichtung, aktionen, avatarName) {
+async function build(modules, einrichtung, aktionen, avatarName, avatarFileHint) {
   modulesData = modules
 
   /* room shell + lights */
@@ -762,12 +762,15 @@ async function build(modules, einrichtung, aktionen, avatarName) {
   /* modules from the layout (einrichtung.items or item list) */
   await applyLayout(einrichtung)
 
-  /* avatar (Herman default; any other [A-Za-z0-9_-]+ name loads <Name>.glb) */
+  /* avatar: the bootstrap sends the avatar's actual GLB file (avatarFile) from the on-disk list;
+     older callers fall back to a lowercase builtin map, else <Name>.glb (local avatars dir too) */
   const AVATAR_FILES = { herman: 'Herman.glb', hermine: 'Hermine.glb', hermobot: 'Hermobot.glb' }
-  /* Unbekannter Name = eigener Avatar: assets/wunschraum/<Name>.glb (Skill avatar-builder) */
+  const safeName = String(avatarName || '')
+  const hinted = /^[A-Za-z0-9_.-]{1,64}\.glb$/.test(String(avatarFileHint || '')) ? String(avatarFileHint) : ''
   const avatarFile =
-    AVATAR_FILES[avatarName] ||
-    (/^[A-Za-z0-9_-]{1,64}$/.test(String(avatarName || '')) ? String(avatarName) + '.glb' : 'Herman.glb')
+    hinted ||
+    AVATAR_FILES[safeName] ||
+    (/^[A-Za-z0-9_-]{1,64}$/.test(safeName) ? safeName + '.glb' : 'Herman.glb')
   let g
   try {
     g = await loadGLB(avatarFile)

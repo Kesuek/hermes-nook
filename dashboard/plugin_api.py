@@ -236,7 +236,7 @@ async def bootstrap() -> dict:
     return {
         "scene_html": scene_path.read_text(encoding="utf-8"),
         "vendor_js": vendor_js,
-        "modules": _json("Module.json"),
+        "modules": _module_catalog(),
         "aktionen": _json("Actions.json"),
         "layout": layout,
         "default_layout": DEFAULT_LAYOUT,
@@ -250,23 +250,100 @@ def _local_avatars_dir() -> Path:
     return _hermes_home() / "plugin-data" / PLUGIN_ID / "avatars"
 
 
-_BUILTIN_AVATARS: list[tuple[str, str]] = [
-    ("herman", "Herman"),
-    ("hermine", "Hermine"),
-    ("hermobot", "Hermobot"),
-]
+def _room_dir() -> Path:
+    return _assets_dir() / "room"
+
+
+def _glb_is_avatar(path: Path) -> bool:
+    """A GLB is an avatar when it carries a skin (skeleton) — furniture GLBs have none."""
+    try:
+        raw = path.read_bytes()[: 1 << 20]
+    except OSError:
+        return False
+    if len(raw) < 20 or raw[:4] != b"glTF":
+        return False
+    chunk_len = int.from_bytes(raw[12:16], "little")
+    try:
+        doc = json.loads(raw[20 : 20 + chunk_len].decode("utf-8", "replace"))
+    except Exception:
+        return False
+    return bool(isinstance(doc, dict) and doc.get("skins"))
+
+
+#: builtin avatar ids keep their historical lowercase value (settings/logic key off 'hermobot')
+_BUILTIN_AVATAR_FILES: dict[str, str] = {"herman": "Herman.glb", "hermine": "Hermine.glb", "hermobot": "Hermobot.glb"}
+_ROOM_AUX_GLBS = {"Room.glb", "Light.glb"}
+_ROOM_AUX_PREFIXES = ("Animations-", "Rig-", "Rig.")
+
+
+def _room_module_files() -> set[str]:
+    try:
+        mods = json.loads((_room_dir() / "Module.json").read_text(encoding="utf-8"))
+    except Exception:
+        return set()
+    if not isinstance(mods, dict):
+        return set()
+    return {str(v.get("file")) for v in mods.values() if isinstance(v, dict) and v.get("file")}
+
+
+def _module_catalog() -> dict:
+    """Module.json plus a minimal definition for every furniture GLB present in assets/room
+    that has none yet — the room editor's add-dropdown offers whatever furniture exists on
+    disk. Avatars (skinned GLBs), Room/Light and animation/rig files are not furniture."""
+    room = _room_dir()
+    try:
+        raw = json.loads((room / "Module.json").read_text(encoding="utf-8"))
+        mods = dict(raw) if isinstance(raw, dict) else {}
+    except Exception:
+        mods = {}
+    used = {str(v.get("file")) for v in mods.values() if isinstance(v, dict) and v.get("file")}
+    try:
+        files = sorted(room.glob("*.glb"))
+    except OSError:
+        files = []
+    for f in files:
+        name = f.name
+        if name in used or name in _ROOM_AUX_GLBS or name.startswith(_ROOM_AUX_PREFIXES):
+            continue
+        if _glb_is_avatar(f):
+            continue
+        mods[f.stem] = {"file": name, "pos": [0.0, 0.0, 0.0], "yaw": 0, "boxes": [], "anchors": {}, "clips": []}
+    return mods
 
 
 def _avatar_choices() -> list[dict]:
-    out = [{"value": v, "label": lbl} for v, lbl in _BUILTIN_AVATARS]
-    seen = {v.lower() for v, _ in _BUILTIN_AVATARS}
+    """Every avatar GLB that exists: skinned GLBs in assets/room (builtins keep their lowercase
+    value) plus plugin-data/<id>/avatars/*.glb. No hardcoded catalog — the dropdown shows what
+    is there."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    room = _room_dir()
+    # builtins first, in their stable order, when their file is present
+    for value, fname in _BUILTIN_AVATAR_FILES.items():
+        if (room / fname).is_file():
+            out.append({"value": value, "label": value.capitalize(), "file": fname})
+            seen.add(value.lower())
+    # other avatars shipped in assets/room
+    try:
+        for f in sorted(room.glob("*.glb")):
+            if f.name in _ROOM_AUX_GLBS or f.name.startswith(_ROOM_AUX_PREFIXES) or not _glb_is_avatar(f):
+                continue
+            stem = f.stem
+            value = stem.lower() if stem.lower() in _BUILTIN_AVATAR_FILES else stem
+            if value.lower() in seen:
+                continue
+            seen.add(value.lower())
+            out.append({"value": value, "label": value.capitalize() if value in _BUILTIN_AVATAR_FILES else stem, "file": f.name})
+    except OSError:
+        pass
+    # user-local avatars
     try:
         for f in sorted(_local_avatars_dir().glob("*.glb")):
             stem = f.stem
-            if stem.lower() in seen or not stem:
+            if not stem or stem.lower() in seen:
                 continue
             seen.add(stem.lower())
-            out.append({"value": stem, "label": stem})
+            out.append({"value": stem, "label": stem, "file": f.name})
     except OSError:
         pass
     return out

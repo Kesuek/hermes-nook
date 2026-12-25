@@ -88,11 +88,9 @@ const $fVoice = atom('')
 const $settingsMsg = atom('')
 const $fSession = atom('')
 const $fAvatar = atom('herman')
-const $avatars = atom([
-  { value: 'herman', label: 'Herman' },
-  { value: 'hermine', label: 'Hermine' },
-  { value: 'hermobot', label: 'Hermobot' }
-])
+/* Filled from /bootstrap: avatars = every avatar GLB on disk (assets/room skinned GLBs + local
+   plugin-data/<id>/avatars/*.glb). No hardcoded list — whatever exists shows in the dropdown. */
+const $avatars = atom([])
 const $fLiving = atom('25')
 const $avatarKey = atom(0)
 let pluginCtx = null
@@ -153,12 +151,15 @@ function postScene(msg, target) {
 function sendSceneInit() {
   if (!sceneCtx || !sceneFrames.size) return
   const cfg = $settings.get() || {}
+  const avatarName = cfg.avatar || 'herman'
+  const av = ($avatars.get() || []).find((a) => a.value === avatarName)
   postScene({
     t: 'scene.init',
     modules: sceneCtx.modules,
     einrichtung: { items: $layout.get() },
     aktionen: sceneCtx.aktionen,
-    avatar: cfg.avatar || 'herman'
+    avatar: avatarName,
+    avatarFile: av && av.file ? av.file : ''
   })
   sceneReady = true
   $sceneStatus.set(tr('building'))
@@ -176,7 +177,7 @@ async function loadBootstrap(ctx) {
       aktionen: b.aktionen || {}
     }
     $modDefs.set(b.modules || {})
-    if (Array.isArray(b.avatars) && b.avatars.length) $avatars.set(b.avatars)
+    if (Array.isArray(b.avatars)) $avatars.set(b.avatars)
     $layout.set((b.layout || []).map((it) => ({ key: it.key, x: it.x, z: it.z, yaw: it.yaw || 0 })))
     $settings.set(b.settings || {})
     const ttsCfg = (b.settings && b.settings.tts) || {}
@@ -1056,7 +1057,10 @@ function SettingsPanel() {
             style: sel,
             value: fAvatar,
             onChange: (e) => $fAvatar.set(e.target.value),
-            children: avatars.map((a) =>
+            children: (avatars.some((a) => a.value === fAvatar) || !fAvatar
+              ? avatars
+              : [{ value: fAvatar, label: fAvatar }, ...avatars]
+            ).map((a) =>
               jsx('option', { value: a.value, children: a.value === 'hermobot' ? t('hermobotLabel') : (a.label || a.value) }, a.value)
             )
           })

@@ -8,7 +8,7 @@ No extra service runs on the client: the desktop plugin half renders a Three.js 
 
 - **Meeting** (`/meet` or ⌘K "Hermes Nook: Meeting"): mic/speaker pickers, start dialog, live transcript, speech input and spoken replies (sentence-pipelined TTS), typed replies while you are away are dimmed
 - **3D room**: modular furniture placed from a layout; the same layout is editable in the plugin's floor-plan editor (drag, rotate, add/remove, collision check)
-- **Avatars**: Herman, Hermine, the droid Hermobot (charging dock) — plus any custom avatar dropped in as `assets/room/<Name>.glb`
+- **Avatars**: whatever avatar GLBs exist — builtin Herman/Hermine/Hermobot, skinned GLBs in `assets/room/`, and user-local `plugin-data/<id>/avatars/*.glb`; the settings dropdown is filled from disk
 - **Shared animation sets**: avatars carry only mesh + skeleton + morph targets; clips come from `Animations-no-tail.glb` / `Animations-with-tail.glb`
 - **Furniture clips**: each furniture GLB carries its own animation; a clip named like the avatar clip plays in sync (e.g. `Rummage` opens the cabinet drawer while the avatar rummages)
 - **Fully offline**: Three.js 0.170 + GLTFLoader ship bundled in `assets/vendor/` (injected inline into the scene iframe), no CDN request at runtime
