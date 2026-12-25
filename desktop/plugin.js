@@ -247,6 +247,8 @@ const meet = {
   src: null,
   sink: null,
   sampleRate: 48000,
+  proc: null,
+  srcNode: null,
   pcm: [],
   pcmLen: 0,
   ringPcm: [],
@@ -286,6 +288,14 @@ function stopMic() {
     for (const t of meet.stream.getTracks()) t.stop()
     meet.stream = null
   }
+  if (meet.proc) {
+    try {
+      meet.proc.onaudioprocess = null
+      meet.proc.disconnect()
+    } catch {}
+    meet.proc = null
+  }
+  meet.srcNode = null
   if (meet.actx) {
     try {
       meet.actx.close()
@@ -310,6 +320,7 @@ async function startMic() {
   const AC = window.AudioContext || window.webkitAudioContext
   meet.actx = new AC()
   const src = meet.actx.createMediaStreamSource(meet.stream)
+  meet.srcNode = src
   meet.analyser = meet.actx.createAnalyser()
   meet.analyser.fftSize = 1024
   meet.buf = new Float32Array(meet.analyser.fftSize)
@@ -322,22 +333,62 @@ async function startMic() {
 /* Dauerläufer-Recorder (Chunks alle 200 ms). Er liefert den Vorlauf: beim
    Sprechbeginn werden die letzten Chunks mitgenommen, damit der Wortanfang
    („Ha-" in „Hallo") nicht abgeschnitten wird — vorher hörte STT daraus „Blue". */
+/* Rohes PCM (Float32) statt MediaRecorder: die WebM-Chunks hatten keinen
+   Header, ffmpeg/STT scheiterte mit „Invalid data found". Der Ring haelt die
+   letzten 0,6 s als Vorlauf, damit der Wortanfang nicht abgeschnitten wird. */
 function startContinuousRecorder() {
-  if (!meet.stream) return
+  if (!meet.stream || !meet.actx) return
   try {
-    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm'
-    meet.rec = new MediaRecorder(meet.stream, { mimeType: mime })
+    const proc = meet.actx.createScriptProcessor(4096, 1, 1)
+    meet.sampleRate = meet.actx.sampleRate || 48000
+    const keepFrames = Math.max(1, Math.ceil((meet.sampleRate * 0.6) / 4096))
+    proc.onaudioprocess = (ev) => {
+      const inp = ev.inputBuffer.getChannelData(0)
+      const frame = new Float32Array(inp)
+      if (meet.recording) meet.chunks.push(frame)
+      meet.ring.push(frame)
+      while (meet.ring.length > keepFrames) meet.ring.shift()
+    }
+    const src = meet.srcNode || meet.actx.createMediaStreamSource(meet.stream)
+    src.connect(proc)
+    proc.connect(meet.actx.destination)
+    meet.proc = proc
   } catch {
-    meet.rec = null
-    return
+    meet.proc = null
   }
-  meet.rec.ondataavailable = (ev) => {
-    if (!ev.data || !ev.data.size) return
-    if (meet.recording) meet.chunks.push(ev.data)
-    meet.ring.push(ev.data)
-    if (meet.ring.length > 5) meet.ring.shift()
+}
+
+/* Mono-WAV (16 Bit PCM) aus Float32-Frames */
+function encodeWav(frames, sampleRate) {
+  let n = 0
+  for (const f of frames || []) n += f.length
+  const buf = new ArrayBuffer(44 + n * 2)
+  const dv = new DataView(buf)
+  const wr = (off, str) => {
+    for (let i = 0; i < str.length; i++) dv.setUint8(off + i, str.charCodeAt(i))
   }
-  meet.rec.start(200)
+  wr(0, 'RIFF')
+  dv.setUint32(4, 36 + n * 2, true)
+  wr(8, 'WAVE')
+  wr(12, 'fmt ')
+  dv.setUint32(16, 16, true)
+  dv.setUint16(20, 1, true)
+  dv.setUint16(22, 1, true)
+  dv.setUint32(24, sampleRate, true)
+  dv.setUint32(28, sampleRate * 2, true)
+  dv.setUint16(32, 2, true)
+  dv.setUint16(34, 16, true)
+  wr(36, 'data')
+  dv.setUint32(40, n * 2, true)
+  let o = 44
+  for (const f of frames || []) {
+    for (let i = 0; i < f.length; i++) {
+      const v = Math.max(-1, Math.min(1, f[i]))
+      dv.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true)
+      o += 2
+    }
+  }
+  return new Blob([buf], { type: 'audio/wav' })
 }
 
 function rms() {
