@@ -1381,11 +1381,10 @@ function AvatarPane() {
             {
               title: 'Room',
               srcDoc: vendorJs
-                ? sceneHtml.replace(
-                    '<!--THREE_VENDOR-->',
+                ? sceneHtml.replace('<!--THREE_VENDOR-->', () =>
                     '<' + 'script>window.__VENDOR_BOOT="start"</' + 'script>' +
-                      '<' + 'script>try{' + vendorJs.split('</' + 'script').join('<' + String.fromCharCode(92) + '/' + 'script') + '}catch(e){window.__VENDOR_ERR=String((e&&e.stack)||e)}</' + 'script>' +
-                      '<' + 'script>window.__VENDOR_BOOT="done:"+(window.__THREE?1:0)+":err:"+String(window.__VENDOR_ERR||"").slice(0,120)</' + 'script>'
+                    '<' + 'script>' + vendorJs.split('</' + 'script').join('<' + String.fromCharCode(92) + '/' + 'script') + '</' + 'script>' +
+                    '<' + 'script>window.__VENDOR_BOOT="done:"+(window.__THREE?1:0)</' + 'script>'
                   )
                 : sceneHtml,
               ref: (el) => {
