@@ -11,6 +11,7 @@ No extra service runs on the client: the desktop plugin half renders a Three.js 
 - **Avatars**: Herman, Hermine, the droid Hermobot (charging dock) — plus any custom avatar dropped in as `assets/room/<Name>.glb`
 - **Shared animation sets**: avatars carry only mesh + skeleton + morph targets; clips come from `Animations-no-tail.glb` / `Animations-with-tail.glb`
 - **Furniture clips**: each furniture GLB carries its own animation; a clip named like the avatar clip plays in sync (e.g. `Rummage` opens the cabinet drawer while the avatar rummages)
+- **Fully offline**: Three.js 0.170 + GLTFLoader ship bundled in `assets/vendor/` (injected inline into the scene iframe), no CDN request at runtime
 - **Living mode**: after 25 s without session activity the avatar wanders (stations + random floor points), cooks longer, eats at the dining table, sleeps in bed or charges at the dock for hours; any session event brings it back to the desk
 - **Speech**: STT/TTS via the Hermes SDK (`services.media`), voice + session + avatar + room configurable in the settings panel
 
@@ -27,6 +28,7 @@ meet-your-agent/
 ├── desktop/plugin.js      desktop half: workspace tab, dialog, audio, living mode, room editor
 ├── assets/
 │   ├── scene.html         Three.js 0.170 scene (room, furniture, avatars, navigation, mimic)
+│   ├── vendor/            bundled three.iife.min.js (Three.js 0.170 + GLTFLoader, no CDN/network)
 │   ├── room/              room + furniture GLBs, avatars, shared animation sets,
 │   │                      Module.json (modules, boxes, anchors, clips), Layout.json, Actions.json
 │   ├── rig/               rig templates (Blender + glTF), bone lists, validate_avatar.py

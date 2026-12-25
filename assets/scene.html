@@ -17,18 +17,18 @@
 <div id="hint">Meet Your Agent · Room</div>
 <div id="err"></div>
 
-<script type="importmap">
-{
-  "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
-  }
-}
-</script>
+<!--THREE_VENDOR-->
+<script>if (!window.__THREE) document.write('<script src="vendor/three.iife.min.js"><\/script>')</script>
 
 <script type="module">
-import * as THREE from 'three'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+const __V = window.__THREE || {}
+const THREE = __V.THREE
+const GLTFLoader = __V.GLTFLoader
+if (!THREE || !GLTFLoader) {
+  document.getElementById('err').style.display = 'block'
+  document.getElementById('err').textContent = 'Three.js vendor bundle missing (assets/vendor/three.iife.min.js)'
+  throw new Error('Three.js vendor bundle missing')
+}
 
 const DIRECT = new URLSearchParams(location.search).has('direct')
 const errEl = document.getElementById('err')

@@ -203,8 +203,14 @@ async def bootstrap() -> dict:
 
     settings = _load()
     layout = settings.get("layout") or DEFAULT_LAYOUT
+    vendor_path = base / "vendor" / "three.iife.min.js"
+    try:
+        vendor_js = vendor_path.read_text(encoding="utf-8")
+    except Exception:
+        vendor_js = ""
     return {
         "scene_html": scene_path.read_text(encoding="utf-8"),
+        "vendor_js": vendor_js,
         "modules": _json("Module.json"),
         "aktionen": _json("Actions.json"),
         "layout": layout,

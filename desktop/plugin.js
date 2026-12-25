@@ -45,6 +45,7 @@ const $devices = atom({ mics: [], spks: [] })
 const $chat = atom([]) // [{ who: 'user'|'agent', text, dim? }]
 const $draft = atom('')
 const $sceneHtml = atom('') // scene.html from backend bootstrap
+const $vendorJs = atom('') // bundled Three.js (inline in the srcdoc iframe)
 const $sceneStatus = atom('lädt …')
 const $sceneErr = atom('')
 const $layout = atom([]) // [{ key, x, z, yaw }] — editable room layout
@@ -150,6 +151,7 @@ async function loadBootstrap(ctx) {
     const ttsCfg = (b.settings && b.settings.tts) || {}
     if (ttsCfg.muted === true) $mutedAgent.set(true)
     if (ttsCfg.enabled === false) $mutedAgent.set(true)
+    $vendorJs.set(b.vendor_js || '')
     $sceneHtml.set(b.scene_html)
   } catch (e) {
     $sceneErr.set(tr('errBackend') + String(e && e.message ? e.message : e))
@@ -1321,6 +1323,7 @@ function AvatarPane() {
   const mics = dv.mics
   const spks = dv.spks
   const sceneHtml = useValue($sceneHtml)
+  const vendorJs = useValue($vendorJs)
   const sceneStatus = useValue($sceneStatus)
   const sceneErr = useValue($sceneErr)
   const voiceMsg = useValue($voiceMsg)
@@ -1364,7 +1367,9 @@ function AvatarPane() {
             'iframe',
             {
               title: 'Room',
-              srcDoc: sceneHtml,
+              srcDoc: vendorJs
+                ? sceneHtml.replace('<!--THREE_VENDOR-->', '<' + 'script>' + vendorJs.split('</' + 'script').join('<' + String.fromCharCode(92) + '/' + 'script') + '</' + 'script>')
+                : sceneHtml,
               ref: (el) => {
                 frameRef.current = el
               },
