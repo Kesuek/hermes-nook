@@ -590,7 +590,7 @@ function gotoRandomSpot() {
 
 /* Anker einer Station; bei Sitzplatz-Stationen (dining) wird ein Platz gewaehlt
    (Anker L1/L2/R1/R2), gelaufen wird zum *_Start-Anker davor. */
-function stationAnchors(station) {
+function stationAnchors(station, wantedSeat) {
   const def = STATIONS[station]
   if (!def) return null
   if (def.seats) {
@@ -603,7 +603,8 @@ function stationAnchors(station) {
       return true
     })
     const pool = reachable.length ? reachable : have
-    const seat = pool[Math.floor(Math.random() * pool.length)]
+    const want = wantedSeat && pool.includes(wantedSeat) ? wantedSeat : (wantedSeat && have.includes(wantedSeat) ? wantedSeat : '')
+    const seat = want || pool[Math.floor(Math.random() * pool.length)]
     state.diningSeat = seat
     const seatA = state.anchors[seat]
     return { seat, seatA, walkA: state.anchors[seat + '_Start'] || seatA }
@@ -612,10 +613,10 @@ function stationAnchors(station) {
   return a ? { seatA: a, walkA: a } : null
 }
 
-function gotoStation(station) {
+function gotoStation(station, wantedSeat) {
   const def = STATIONS[station]
   if (!def || !avatar) return
-  const pick = stationAnchors(station)
+  const pick = stationAnchors(station, wantedSeat)
   const a = pick && pick.walkA
   if (!a) {
     /* Modul nicht im Layout (z. B. Rohrpost/Couch im Basis-Raum) — still bleiben */
@@ -628,8 +629,9 @@ function gotoStation(station) {
     return
   }
   state.lastGo = { station, ok: true }
-  if (walker.active && walker.station === station) return
-  if (!walker.active && state.station === station) return
+  const sameSeat = !def.seats || pick.seat === state.diningSeat
+  if (walker.active && walker.station === station && sameSeat) return
+  if (!walker.active && state.station === station && sameSeat) return
   const from = { x: avatar.position.x, z: avatar.position.z }
   const to = { x: a.pos[0], z: a.pos[2] }
   const path = findPath(from, to)
@@ -977,8 +979,12 @@ function runCmd(name, value) {
   } else if (name === 'emote') {
     runEmote(String(value || ''))
   } else if (name === 'go') {
-    if (String(value || '') === 'roam') gotoRandomSpot()
-    else gotoStation(String(value || 'desk'))
+    const raw = String(value || 'desk')
+    const ci = raw.indexOf(':')
+    const stName = ci >= 0 ? raw.slice(0, ci) : raw
+    const seatWanted = ci >= 0 ? raw.slice(ci + 1).toUpperCase() : ''
+    if (stName === 'roam') gotoRandomSpot()
+    else gotoStation(stName, seatWanted)
   } else if (name === 'eat') {
     /* DiningEat einmal (mit Platz-Suffix im Moebel), danach zurueck in DiningIdle */
     if (state.station === 'dining' && actions['DiningEat']) playOnceThen('DiningEat', 'DiningIdle')
