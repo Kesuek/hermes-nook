@@ -23,9 +23,34 @@ import {
   STATUSBAR_AREAS
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 const ID = 'hermes-nook'
+
+/* Shared button + chat styling (injected once per pane root) */
+const HN_CSS = `
+  .hn-btn {
+    font: inherit; font-size: 12px; line-height: 1.2;
+    padding: 5px 10px; border-radius: 8px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px;
+    color: var(--ui-text-primary, inherit);
+    background: rgba(255,255,255,.09);
+    border: 1px solid var(--ui-stroke-secondary, rgba(255,255,255,.22));
+    transition: background .12s ease, transform .06s ease;
+  }
+  .hn-btn:hover { background: rgba(255,255,255,.18); }
+  .hn-btn:active { transform: translateY(1px); }
+  .hn-btn:disabled { opacity: .45; cursor: default; }
+  .hn-btn-sm { font-size: 11px; padding: 3px 8px; border-radius: 7px; }
+  .hn-btn-primary {
+    background: var(--ui-accent, #7aa2f7); color: var(--ui-bg-editor, #0b0f14);
+    border-color: transparent; font-weight: 600;
+  }
+  .hn-btn-primary:hover { filter: brightness(1.08); background: var(--ui-accent, #7aa2f7); }
+  .hn-btn-danger { border-color: rgba(229,72,77,.65); color: #ff8a8d; background: rgba(229,72,77,.12); }
+  .hn-btn-danger:hover { background: rgba(229,72,77,.26); }
+`
+const cssTag = () => jsx('style', { children: HN_CSS })
 
 /* i18n: tr() is wired to ctx.i18n.t in register(); components use usePluginI18n(ID) */
 let tr = (k, ...a) => k
@@ -768,14 +793,7 @@ function MeetDialog() {
     borderRadius: 8
   }
   const actions = { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }
-  const btn = (primary) => ({
-    padding: '7px 14px',
-    borderRadius: 8,
-    cursor: 'pointer',
-    border: '1px solid ' + (primary ? 'var(--ui-accent)' : 'var(--ui-stroke-secondary)'),
-    background: primary ? 'var(--ui-accent)' : 'transparent',
-    color: primary ? 'var(--ui-bg-editor)' : 'inherit'
-  })
+  const btn = (primary) => (primary ? 'hn-btn hn-btn-primary' : 'hn-btn')
 
   return jsxs('div', {
     role: 'dialog',
@@ -793,6 +811,7 @@ function MeetDialog() {
       background: 'rgba(0,0,0,.55)'
     },
     children: [
+      cssTag(),
       jsxs('div', {
         style: box,
         children: [
@@ -803,7 +822,7 @@ function MeetDialog() {
               jsx('button', {
                 id: 'felix-meet-x',
                 title: t('closeEsc'),
-                style: { ...btn(false), padding: '2px 8px' },
+                className: 'hn-btn hn-btn-sm',
                 onClick: close,
                 children: '✕'
               })
@@ -845,8 +864,8 @@ function MeetDialog() {
           jsxs('div', {
             style: actions,
             children: [
-              jsx('button', { id: 'felix-meet-cancel', style: btn(false), onClick: close, children: t('cancel') }),
-              jsx('button', { id: 'felix-meet-start', style: btn(true), onClick: start, children: t('startMeeting') })
+              jsx('button', { id: 'felix-meet-cancel', className: btn(false), onClick: close, children: t('cancel') }),
+              jsx('button', { id: 'felix-meet-start', className: btn(true), onClick: start, children: t('startMeeting') })
             ]
           })
         ]
@@ -868,18 +887,11 @@ function MeetChip() {
       jsx('button', {
         id: 'felix-meet-chip',
         title: 'Hermes Nook',
-        style: {
-          padding: '2px 8px',
-          fontSize: 11,
-          cursor: 'pointer',
-          borderRadius: 6,
-          border: '1px solid var(--ui-stroke-secondary)',
-          background: meeting ? 'var(--ui-accent)' : 'transparent',
-          color: 'inherit'
-        },
+        className: meeting ? 'hn-btn hn-btn-sm hn-btn-primary' : 'hn-btn hn-btn-sm',
         onClick: () => $meetOpen.set(!open),
         children: meeting ? '● Meet' : 'Meet'
       }),
+      cssTag(),
       jsx(MeetDialog, {})
     ]
   })
@@ -1004,13 +1016,14 @@ function SettingsPanel() {
   return jsxs('div', {
     style: { padding: 10, fontSize: 12, color: 'var(--ui-text-secondary)', display: 'flex', flexDirection: 'column', gap: 10 },
     children: [
+      cssTag(),
       jsxs('div', {
         style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' },
         children: [
           jsx('span', { style: { fontWeight: 600 }, children: t('settings') }),
           jsx('button', {
             id: 'felix-settings-close',
-            style: { fontSize: 11, cursor: 'pointer' },
+            className: 'hn-btn hn-btn-sm',
             onClick: () => $settingsOpen.set(false),
             children: 'Zurück zur Kamera'
           })
@@ -1078,13 +1091,13 @@ function SettingsPanel() {
         children: [
           jsx('button', {
             id: 'felix-set-save',
-            style: { fontSize: 12, cursor: 'pointer' },
+            className: 'hn-btn hn-btn-primary',
             onClick: save,
             children: 'Speichern'
           }),
           jsx('button', {
             id: 'felix-set-room',
-            style: { fontSize: 12, cursor: 'pointer' },
+            className: 'hn-btn',
             onClick: () => {
               $settingsOpen.set(false)
               $edit.set(true)
@@ -1239,24 +1252,28 @@ function RoomEditor() {
   return jsxs('div', {
     style: { padding: 10, fontSize: 11, color: 'var(--ui-text-secondary)', display: 'flex', flexDirection: 'column', gap: 8 },
     children: [
+      cssTag(),
       jsxs('div', {
         style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 },
         children: [
           jsx('span', { style: { fontWeight: 600 }, children: t('roomEditorTitle') }),
           jsx('button', {
             id: 'felix-edit-close',
-            style: { fontSize: 11, cursor: 'pointer' },
+            className: 'hn-btn hn-btn-sm',
             onClick: () => $edit.set(false),
             children: 'Zurück zur Kamera'
           })
         ]
       }),
-      jsx('svg', {
+      jsx('div', {
+        style: { width: '100%', height: 'min(46vh, 420px)', display: 'flex', justifyContent: 'center' },
+        children: jsx('svg', {
         ref: (el) => {
           drag.svg = el
         },
         viewBox: `0 0 ${vw} ${vh}`,
-        style: { width: '100%', height: 'auto', display: 'block', background: 'var(--ui-bg-editor)', border: '1px solid var(--ui-stroke-secondary)', borderRadius: 6, touchAction: 'none' },
+        preserveAspectRatio: 'xMidYMid meet',
+        style: { width: '100%', height: '100%', display: 'block', background: 'var(--ui-bg-editor)', border: '1px solid var(--ui-stroke-secondary)', borderRadius: 6, touchAction: 'none' },
         onPointerMove: onMove,
         onPointerUp: onUp,
         onPointerCancel: onUp,
@@ -1309,6 +1326,7 @@ function RoomEditor() {
             )
           })
         ]
+      })
       }),
       selItem
         ? jsxs('div', {
@@ -1317,13 +1335,13 @@ function RoomEditor() {
               jsx('span', { style: { fontWeight: 600 }, children: `${selItem.key}  (${Number(selItem.x).toFixed(2)}, ${Number(selItem.z).toFixed(2)}) ${selItem.yaw || 0}°` }),
               jsx('button', {
                 id: 'felix-edit-rot',
-                style: { fontSize: 11, cursor: 'pointer' },
+                className: 'hn-btn hn-btn-sm',
                 onClick: () => updateItem(sel, { yaw: (((selItem.yaw || 0) + 90) % 360) }),
                 children: '↻ 90°'
               }),
               jsx('button', {
                 id: 'felix-edit-del',
-                style: { fontSize: 11, cursor: 'pointer' },
+                className: 'hn-btn hn-btn-sm',
                 onClick: () => {
                   $layout.set($layout.get().filter((_, k) => k !== sel))
                   $sel.set(-1)
@@ -1361,7 +1379,7 @@ function RoomEditor() {
         children: [
           jsx('button', {
             id: 'felix-edit-save',
-            style: { fontSize: 11, cursor: 'pointer' },
+            className: 'hn-btn hn-btn-sm hn-btn-primary',
             onClick: save,
             children: 'Übernehmen'
           }),
@@ -1381,6 +1399,11 @@ function AvatarPane() {
   const meeting = useValue($meeting)
   const phase = useValue($phase)
   const chat = useValue($chat)
+  const chatRef = useRef(null)
+  useEffect(() => {
+    const el = chatRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [chat])
   const draft = useValue($draft)
   const mutedUser = useValue($mutedUser)
   const mutedAgent = useValue($mutedAgent)
@@ -1429,6 +1452,7 @@ function AvatarPane() {
   return jsxs('div', {
     style: { position: 'relative', display: 'flex', flexDirection: 'column', height: '100%', minHeight: 240 },
     children: [
+      cssTag(),
       sceneHtml
         ? jsx(
             'iframe',
@@ -1490,27 +1514,27 @@ function AvatarPane() {
                 children: [
                   jsx('button', {
                     id: 'felix-edit-open',
-                    style: { fontSize: 11, cursor: 'pointer' },
+                    className: 'hn-btn hn-btn-sm',
                     onClick: () => $edit.set(true),
                     children: 'Grundriss'
                   }),
                   jsx('button', {
                     id: 'felix-window-close',
                     title: t('closeWindow'),
-                    style: { fontSize: 11, cursor: 'pointer' },
+                    className: 'hn-btn hn-btn-sm',
                     onClick: () => closeFelixWorkspace(),
                     children: '✕ Fenster'
                   }),
                   jsx('button', {
                     id: 'felix-settings-open',
-                    style: { fontSize: 11, cursor: 'pointer' },
+                    className: 'hn-btn hn-btn-sm',
                     onClick: () => $settingsOpen.set(true),
                     children: 'Einstellungen'
                   }),
                   meeting
                     ? jsx('button', {
                         id: 'felix-mute-user',
-                        style: { fontSize: 11, cursor: 'pointer' },
+                        className: 'hn-btn hn-btn-sm',
                         onClick: () => {
                           const next = !$mutedUser.get()
                           $mutedUser.set(next)
@@ -1520,13 +1544,13 @@ function AvatarPane() {
                       })
                     : jsx('button', {
                         id: 'felix-meet-start-pane',
-                        style: { fontSize: 11, cursor: 'pointer' },
+                        className: 'hn-btn hn-btn-sm hn-btn-primary',
                         onClick: () => startMeeting(),
                         children: '▶ Meeting starten'
                       }),
                   jsx('button', {
                     id: 'felix-mute-agent',
-                    style: { fontSize: 11, cursor: 'pointer' },
+                    className: 'hn-btn hn-btn-sm',
                     onClick: () => {
                       const next = !$mutedAgent.get()
                       $mutedAgent.set(next)
@@ -1537,7 +1561,7 @@ function AvatarPane() {
                   meeting
                     ? jsx('button', {
                         id: 'felix-meet-stop',
-                        style: { fontSize: 11, cursor: 'pointer' },
+                        className: 'hn-btn hn-btn-sm hn-btn-danger',
                         onClick: () => {
                           $meeting.set(false)
                           stopMeetingAudio()
@@ -1550,17 +1574,31 @@ function AvatarPane() {
             ]
           }),
           jsx('div', {
+            id: 'felix-chat-log',
+            ref: chatRef,
             style: {
               pointerEvents: 'auto',
-              maxHeight: 96,
+              maxHeight: 150,
               overflowY: 'auto',
               fontSize: 12,
-              color: 'var(--ui-text-secondary)',
-              opacity: away ? 0.55 : 1
+              lineHeight: 1.35,
+              color: 'var(--ui-text-primary, #e8ecf2)',
+              opacity: away ? 0.7 : 1,
+              background: 'rgba(8, 10, 14, 0.62)',
+              backdropFilter: 'blur(6px)',
+              WebkitBackdropFilter: 'blur(6px)',
+              border: '1px solid rgba(255,255,255,0.10)',
+              borderRadius: 10,
+              padding: '8px 10px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 2
             },
-            children: chat.map((m, i) =>
-              jsx('div', { style: { opacity: m.dim || away ? 0.55 : 1 }, children: `${m.who === 'user' ? t('you') : 'Agent'}: ${m.text}` }, i)
-            )
+            children: chat.length
+              ? chat.map((m, i) =>
+                  jsx('div', { style: { opacity: m.dim || away ? 0.6 : 1, wordBreak: 'break-word' }, children: `${m.who === 'user' ? t('you') : 'Agent'}: ${m.text}` }, i)
+                )
+              : jsx('div', { style: { opacity: 0.55 }, children: t('chatEmpty') })
           }),
           jsxs('div', {
             style: { pointerEvents: 'auto', display: 'flex', gap: 6 },
@@ -1583,7 +1621,7 @@ function AvatarPane() {
                   color: 'inherit'
                 }
               }),
-              jsx('button', { id: 'felix-meet-send', style: { fontSize: 12 }, onClick: send, children: t('send') })
+              jsx('button', { id: 'felix-meet-send', className: 'hn-btn hn-btn-primary', onClick: send, children: t('send') })
             ]
           }),
           jsxs('div', {
@@ -1930,6 +1968,7 @@ export default {
         livingIdle: 'Living mode after … seconds idle (default 25)',
         voiceLabel: (v) => `Voice (Hermes: ${v})`,
     voiceDefaultMark: '(Hermes default)',
+    chatEmpty: 'No messages yet — speak or type below.',
         save: 'Save',
         roomEditOpen: 'Edit room (floor plan)',
         settingsHint: 'STT/TTS: Hermes config (stt.* / tts.*), room layout via floor plan.',
@@ -1997,6 +2036,7 @@ export default {
         livingIdle: 'Living-Mode nach … Sekunden Leerlauf (Standard 25)',
         voiceLabel: (v) => `Stimme (Hermes: ${v})`,
     voiceDefaultMark: '(Hermes-Standard)',
+    chatEmpty: 'Noch keine Nachrichten — sprich oder tippe unten.',
         save: 'Speichern',
         roomEditOpen: 'Raum einrichten (Grundriss)',
         settingsHint: 'STT/TTS: Hermes-Config (stt.* / tts.*), Raum-Layout per Grundriss.',
