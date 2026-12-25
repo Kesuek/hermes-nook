@@ -616,6 +616,7 @@ function stationAnchors(station, wantedSeat) {
 function gotoStation(station, wantedSeat) {
   const def = STATIONS[station]
   if (!def || !avatar) return
+  const prevSeat = state.diningSeat
   const pick = stationAnchors(station, wantedSeat)
   const a = pick && pick.walkA
   if (!a) {
@@ -629,7 +630,7 @@ function gotoStation(station, wantedSeat) {
     return
   }
   state.lastGo = { station, ok: true }
-  const sameSeat = !def.seats || pick.seat === state.diningSeat
+  const sameSeat = !def.seats || pick.seat === prevSeat
   if (walker.active && walker.station === station && sameSeat) return
   if (!walker.active && state.station === station && sameSeat) return
   const from = { x: avatar.position.x, z: avatar.position.z }
