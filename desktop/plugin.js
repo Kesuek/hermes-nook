@@ -1174,15 +1174,65 @@ function layoutIssues(items, defs) {
 }
 
 const drag = { i: -1, offX: 0, offZ: 0, svg: null }
+const ROOM_S = 100 // 1 m = 100 viewBox units
 
 function svgPoint(e) {
   const el = drag.svg
   if (!el) return { x: 0, z: 0 }
+  /* Exakte Umrechnung ueber das SVG-CTM: preserveAspectRatio 'meet' letterboxt,
+     ein reines Breite/Hoehe-Verhaeltnis der Bounding-Box verzerrt sonst eine Achse. */
+  try {
+    const ctm = el.getScreenCTM && el.getScreenCTM()
+    if (ctm && el.createSVGPoint) {
+      const pt = el.createSVGPoint()
+      pt.x = e.clientX
+      pt.y = e.clientY
+      const q = pt.matrixTransform(ctm.inverse())
+      return { x: RX0 + q.x / ROOM_S, z: RZ0 + q.y / ROOM_S }
+    }
+  } catch {}
   const r = el.getBoundingClientRect()
   return {
     x: RX0 + ((e.clientX - r.left) / r.width) * ROOM_W,
     z: RZ0 + ((e.clientY - r.top) / r.height) * ROOM_D
   }
+}
+
+/* Ankerpunkte eines Moduls in Weltkoordinaten (lokale Anker wie in der Szene
+   per yaw rotiert + Modulposition) mit Blickrichtung */
+function itemAnchors(item, def) {
+  const yaw = ((item.yaw || 0) * Math.PI) / 180
+  const c = Math.cos(yaw)
+  const s = Math.sin(yaw)
+  const out = []
+  for (const [name, a] of Object.entries((def && def.anchors) || {})) {
+    if (!Array.isArray(a) || a.length < 3) continue
+    const cx = Number(a[0]) || 0
+    const cz = Number(a[2]) || 0
+    const ay = ((Number(a[3]) || 0) * Math.PI) / 180
+    const dx0 = Math.sin(ay)
+    const dz0 = Math.cos(ay)
+    out.push({
+      name,
+      x: item.x + cx * c + cz * s,
+      z: item.z - cx * s + cz * c,
+      dx: dx0 * c + dz0 * s,
+      dz: -dx0 * s + dz0 * c
+    })
+  }
+  return out
+}
+
+function uniqueAnchors(list) {
+  const seen = new Set()
+  const out = []
+  for (const a of list) {
+    const k = Math.round(a.x * 20) + ':' + Math.round(a.z * 20)
+    if (seen.has(k)) continue
+    seen.add(k)
+    out.push(a)
+  }
+  return out
 }
 
 function snap(v) {
@@ -1231,7 +1281,7 @@ function RoomEditor() {
     drag.i = -1
   }
 
-  const S = 100 // 1 m = 100 viewBox units
+  const S = ROOM_S
   const vw = ROOM_W * S
   const vh = ROOM_D * S
 
@@ -1249,6 +1299,8 @@ function RoomEditor() {
       .catch((e) => $layoutMsg.set(tr('saveFailedPrefix') + String(e && e.message ? e.message : e)))
   }
 
+  const sidePanel = { flex: '0 1 230px', minWidth: 190, display: 'flex', flexDirection: 'column', gap: 8 }
+
   return jsxs('div', {
     style: { padding: 10, fontSize: 11, color: 'var(--ui-text-secondary)', display: 'flex', flexDirection: 'column', gap: 8 },
     children: [
@@ -1265,125 +1317,207 @@ function RoomEditor() {
           })
         ]
       }),
-      jsx('div', {
-        style: { width: '100%', height: 'min(46vh, 420px)', display: 'flex', justifyContent: 'center' },
-        children: jsx('svg', {
-        ref: (el) => {
-          drag.svg = el
-        },
-        viewBox: `0 0 ${vw} ${vh}`,
-        preserveAspectRatio: 'xMidYMid meet',
-        style: { width: '100%', height: '100%', display: 'block', background: 'var(--ui-bg-editor)', border: '1px solid var(--ui-stroke-secondary)', borderRadius: 6, touchAction: 'none' },
-        onPointerMove: onMove,
-        onPointerUp: onUp,
-        onPointerCancel: onUp,
+      jsxs('div', {
+        style: { display: 'flex', gap: 10, alignItems: 'stretch', flexWrap: 'wrap' },
         children: [
-          jsx('rect', { x: 0, y: 0, width: vw, height: vh, fill: 'transparent', stroke: 'var(--ui-stroke-secondary)', strokeWidth: 1 }, 'room'),
-          ...[0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4].map((m) =>
-            jsx('line', { x1: 0, x2: vw, y1: m * S, y2: m * S, stroke: 'var(--ui-stroke-secondary)', strokeOpacity: 0.25, strokeWidth: 0.5 }, 'gz' + m)
-          ),
-          ...items.map((it, i) => {
-            const def = defs[it.key]
-            const rects = itemBoxes(it, def, true)
-            const isSel = i === sel
-            const isBad = bad.has(i)
-            const stroke = isBad ? '#e5484d' : isSel ? 'var(--ui-accent)' : 'var(--ui-text-quaternary)'
-            return jsxs(
-              'g',
-              {
-                style: { cursor: 'grab' },
-                onPointerDown: (e) => onDown(e, i),
+          jsx('div', {
+            style: { flex: '1 1 340px', minWidth: 260, height: 'min(54vh, 500px)', display: 'flex', justifyContent: 'center' },
+            children: jsx('svg', {
+              ref: (el) => {
+                drag.svg = el
+              },
+              viewBox: `0 0 ${vw} ${vh}`,
+              preserveAspectRatio: 'xMidYMid meet',
+              style: { width: '100%', height: '100%', display: 'block', background: 'var(--ui-bg-editor)', border: '1px solid var(--ui-stroke-secondary)', borderRadius: 6, touchAction: 'none' },
+              onPointerMove: onMove,
+              onPointerUp: onUp,
+              onPointerCancel: onUp,
+              children: [
+                jsx('rect', { x: 0, y: 0, width: vw, height: vh, fill: 'transparent', stroke: 'var(--ui-stroke-secondary)', strokeWidth: 1 }, 'room'),
+                ...[0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4].map((m) =>
+                  jsx('line', { x1: 0, x2: vw, y1: m * S, y2: m * S, stroke: 'var(--ui-stroke-secondary)', strokeOpacity: 0.25, strokeWidth: 0.5 }, 'gz' + m)
+                ),
+                ...items.map((it, i) => {
+                  const def = defs[it.key]
+                  const rects = itemBoxes(it, def, true)
+                  const isSel = i === sel
+                  const isBad = bad.has(i)
+                  const stroke = isBad ? '#e5484d' : isSel ? 'var(--ui-accent)' : 'var(--ui-text-quaternary)'
+                  const anchors = itemAnchors(it, def)
+                  const dots = uniqueAnchors(anchors)
+                  /* Anker-Seite: Zentrum der Anker relativ zum Modulmittelpunkt */
+                  let side = null
+                  if (anchors.length) {
+                    let ax = 0
+                    let az = 0
+                    for (const a of anchors) {
+                      ax += a.x
+                      az += a.z
+                    }
+                    ax = ax / anchors.length - it.x
+                    az = az / anchors.length - it.z
+                    const len = Math.hypot(ax, az)
+                    if (len > 0.08) side = { dx: ax / len, dz: az / len }
+                  }
+                  return jsxs(
+                    'g',
+                    {
+                      style: { cursor: 'grab' },
+                      onPointerDown: (e) => onDown(e, i),
+                      children: [
+                        ...rects.map((r, k) =>
+                          jsx(
+                            'rect',
+                            {
+                              x: (r.x0 - RX0) * S,
+                              y: (r.z0 - RZ0) * S,
+                              width: (r.x1 - r.x0) * S,
+                              height: (r.z1 - r.z0) * S,
+                              fill: isSel ? 'var(--ui-accent)' : 'var(--ui-text-quaternary)',
+                              fillOpacity: isSel ? 0.25 : 0.14,
+                              stroke,
+                              strokeWidth: isSel ? 1.5 : 0.8,
+                              rx: 1
+                            },
+                            'r' + k
+                          )
+                        ),
+                        jsx('text', {
+                          x: (it.x - RX0) * S,
+                          y: (it.z - RZ0) * S,
+                          fontSize: 9,
+                          textAnchor: 'middle',
+                          fill: 'var(--ui-text-secondary)',
+                          style: { pointerEvents: 'none', userSelect: 'none' },
+                          children: it.key
+                        }),
+                        /* Anker-Seite: Pfeil vom Modulmittel Richtung Anker */
+                        side
+                          ? jsxs(
+                              'g',
+                              { style: { pointerEvents: 'none' }, children: [
+                                jsx('line', {
+                                  x1: (it.x - RX0) * S + side.dx * 14,
+                                  y1: (it.z - RZ0) * S + side.dz * 14,
+                                  x2: (it.x - RX0) * S + side.dx * 46,
+                                  y2: (it.z - RZ0) * S + side.dz * 46,
+                                  stroke: 'var(--ui-accent)',
+                                  strokeOpacity: isSel ? 0.95 : 0.55,
+                                  strokeWidth: isSel ? 2 : 1.4,
+                                  strokeDasharray: '4 3'
+                                }, 'sa' + i),
+                                jsx('polygon', {
+                                  points: [
+                                    `${(it.x - RX0) * S + side.dx * 54},${(it.z - RZ0) * S + side.dz * 54}`,
+                                    `${(it.x - RX0) * S + side.dx * 44 - side.dz * 5},${(it.z - RZ0) * S + side.dz * 44 + side.dx * 5}`,
+                                    `${(it.x - RX0) * S + side.dx * 44 + side.dz * 5},${(it.z - RZ0) * S + side.dz * 44 - side.dx * 5}`
+                                  ].join(' '),
+                                  fill: 'var(--ui-accent)',
+                                  fillOpacity: isSel ? 0.95 : 0.55
+                                }, 'sh' + i)
+                              ] }
+                            )
+                          : null,
+                        /* Ankerpunkte als Punkte + Blickrichtung */
+                        ...dots.map((a, k) =>
+                          jsxs(
+                            'g',
+                            { style: { pointerEvents: 'none' }, children: [
+                              jsx('line', {
+                                x1: (a.x - RX0) * S,
+                                y1: (a.z - RZ0) * S,
+                                x2: (a.x - RX0) * S + a.dx * 10,
+                                y2: (a.z - RZ0) * S + a.dz * 10,
+                                stroke: 'var(--ui-accent)',
+                                strokeOpacity: isSel ? 0.85 : 0.4,
+                                strokeWidth: isSel ? 1.5 : 1
+                              }, 'al' + k),
+                              jsx('circle', {
+                                cx: (a.x - RX0) * S,
+                                cy: (a.z - RZ0) * S,
+                                r: isSel ? 4.5 : 3.2,
+                                fill: 'var(--ui-accent)',
+                                fillOpacity: isSel ? 0.95 : 0.55,
+                                stroke: 'var(--ui-bg-editor)',
+                                strokeWidth: 0.6
+                              }, 'a' + k)
+                            ] },
+                            'ag' + k
+                          )
+                        )
+                      ]
+                    },
+                    i + ':' + it.key
+                  )
+                })
+              ]
+            })
+          }),
+          jsxs('div', {
+            style: sidePanel,
+            children: [
+              selItem
+                ? jsxs('div', {
+                    style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
+                    children: [
+                      jsx('span', { style: { fontWeight: 600 }, children: `${selItem.key}  (${Number(selItem.x).toFixed(2)}, ${Number(selItem.z).toFixed(2)}) ${selItem.yaw || 0}°` }),
+                      jsx('button', {
+                        id: 'felix-edit-rot',
+                        className: 'hn-btn hn-btn-sm',
+                        onClick: () => updateItem(sel, { yaw: (((selItem.yaw || 0) + 90) % 360) }),
+                        children: '↻ 90°'
+                      }),
+                      jsx('button', {
+                        id: 'felix-edit-del',
+                        className: 'hn-btn hn-btn-sm',
+                        onClick: () => {
+                          $layout.set($layout.get().filter((_, k) => k !== sel))
+                          $sel.set(-1)
+                        },
+                        children: 'Entfernen'
+                      })
+                    ]
+                  })
+                : jsx('div', { style: { opacity: 0.7 }, children: t('moveHint') }),
+              jsxs('div', {
+                style: { display: 'flex', gap: 6, alignItems: 'center' },
                 children: [
-                  ...rects.map((r, k) =>
-                    jsx(
-                      'rect',
-                      {
-                        x: (r.x0 - RX0) * S,
-                        y: (r.z0 - RZ0) * S,
-                        width: (r.x1 - r.x0) * S,
-                        height: (r.z1 - r.z0) * S,
-                        fill: isSel ? 'var(--ui-accent)' : 'var(--ui-text-quaternary)',
-                        fillOpacity: isSel ? 0.25 : 0.14,
-                        stroke,
-                        strokeWidth: isSel ? 1.5 : 0.8,
-                        rx: 1
-                      },
-                      'r' + k
-                    )
-                  ),
-                  jsx('text', {
-                    x: (it.x - RX0) * S,
-                    y: (it.z - RZ0) * S,
-                    fontSize: 9,
-                    textAnchor: 'middle',
-                    fill: 'var(--ui-text-secondary)',
-                    style: { pointerEvents: 'none', userSelect: 'none' },
-                    children: it.key
+                  jsx('select', {
+                    id: 'felix-edit-add',
+                    value: '',
+                    style: { fontSize: 12, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--ui-stroke-secondary)', background: 'transparent', color: 'inherit', width: '100%' },
+                    onChange: (e) => {
+                      const key = e.target.value
+                      if (!key) return
+                      const next = $layout.get().concat([{ key, x: 0, z: 0.2, yaw: 0 }])
+                      $layout.set(next)
+                      $sel.set(next.length - 1)
+                    },
+                    children: [
+                      jsx('option', { value: '', children: t('addModule') }),
+                      ...modKeys.map((k) => jsx('option', { value: k, children: k }, k))
+                    ]
                   })
                 ]
-              },
-              i + ':' + it.key
-            )
-          })
-        ]
-      })
-      }),
-      selItem
-        ? jsxs('div', {
-            style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
-            children: [
-              jsx('span', { style: { fontWeight: 600 }, children: `${selItem.key}  (${Number(selItem.x).toFixed(2)}, ${Number(selItem.z).toFixed(2)}) ${selItem.yaw || 0}°` }),
-              jsx('button', {
-                id: 'felix-edit-rot',
-                className: 'hn-btn hn-btn-sm',
-                onClick: () => updateItem(sel, { yaw: (((selItem.yaw || 0) + 90) % 360) }),
-                children: '↻ 90°'
               }),
-              jsx('button', {
-                id: 'felix-edit-del',
-                className: 'hn-btn hn-btn-sm',
-                onClick: () => {
-                  $layout.set($layout.get().filter((_, k) => k !== sel))
-                  $sel.set(-1)
-                },
-                children: 'Entfernen'
-              })
+              issues.length
+                ? jsx('div', { style: { color: '#e5484d' }, children: t('conflicts', issues.length) })
+                : jsx('div', { style: { opacity: 0.7 }, children: t('noConflicts') }),
+              jsxs('div', {
+                style: { display: 'flex', gap: 6, alignItems: 'center', justifyContent: 'space-between' },
+                children: [
+                  jsx('button', {
+                    id: 'felix-edit-save',
+                    className: 'hn-btn hn-btn-sm hn-btn-primary',
+                    onClick: save,
+                    children: 'Übernehmen'
+                  }),
+                  jsx('span', { children: msg })
+                ]
+              }),
+              jsx('div', { style: { fontSize: 10, opacity: 0.65 }, children: t('anchorLegend') })
             ]
           })
-        : jsx('div', { style: { opacity: 0.7 }, children: t('moveHint') }),
-      jsxs('div', {
-        style: { display: 'flex', gap: 6, alignItems: 'center' },
-        children: [
-          jsx('select', {
-            id: 'felix-edit-add',
-            value: '',
-            onChange: (e) => {
-              const key = e.target.value
-              if (!key) return
-              const next = $layout.get().concat([{ key, x: 0, z: 0.2, yaw: 0 }])
-              $layout.set(next)
-              $sel.set(next.length - 1)
-            },
-            children: [
-              jsx('option', { value: '', children: t('addModule') }),
-              ...modKeys.map((k) => jsx('option', { value: k, children: k }, k))
-            ]
-          })
-        ]
-      }),
-      issues.length
-        ? jsx('div', { style: { color: '#e5484d' }, children: t('conflicts', issues.length) })
-        : jsx('div', { style: { opacity: 0.7 }, children: t('noConflicts') }),
-      jsxs('div', {
-        style: { display: 'flex', gap: 6, alignItems: 'center', justifyContent: 'space-between' },
-        children: [
-          jsx('button', {
-            id: 'felix-edit-save',
-            className: 'hn-btn hn-btn-sm hn-btn-primary',
-            onClick: save,
-            children: 'Übernehmen'
-          }),
-          jsx('span', { children: msg })
         ]
       })
     ]
@@ -2011,6 +2145,7 @@ export default {
         voiceLabel: (v) => `Voice (Hermes: ${v})`,
     voiceDefaultMark: '(Hermes default)',
     chatEmpty: 'No messages yet — speak or type below.',
+    anchorLegend: 'Dots = anchor points (line = facing), arrow = anchor side',
         save: 'Save',
         roomEditOpen: 'Edit room (floor plan)',
         settingsHint: 'STT/TTS: Hermes config (stt.* / tts.*), room layout via floor plan.',
@@ -2079,6 +2214,7 @@ export default {
         voiceLabel: (v) => `Stimme (Hermes: ${v})`,
     voiceDefaultMark: '(Hermes-Standard)',
     chatEmpty: 'Noch keine Nachrichten — sprich oder tippe unten.',
+    anchorLegend: 'Punkte = Ankerpunkte (Linie = Blickrichtung), Pfeil = Anker-Seite',
         save: 'Speichern',
         roomEditOpen: 'Raum einrichten (Grundriss)',
         settingsHint: 'STT/TTS: Hermes-Config (stt.* / tts.*), Raum-Layout per Grundriss.',
