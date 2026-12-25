@@ -1,17 +1,17 @@
-AVATAR-BAUKASTEN   /   GRUNDMODELLE
+AVATAR BUILD KIT / BASE MODELS
 
-Rig-ohne-Schwanz.blend hat 40 Knochen. Rig-mit-Schwanz.blend hat 48.
-Die gemeinsamen 40 Knochen stimmen in Namen, Hierarchie und Ruheposition überein. Das längere Rig ergänzt acht Schwanzglieder. Beide Vorlagen enthalten die Steuerknochen für Kopf, Ohren und Unterkiefer. Sie können bei Bedarf ungenutzt bleiben. Die Vorlage enthält eine farbige Knochenvorschau und Platz für ein eigenes Modell.
+Rig-no-tail.blend has 40 bones. Rig-with-tail.blend has 48.
+The shared 40 bones match in names, hierarchy and rest position. The longer rig adds eight tail links. Both templates include the control bones for head, ears and lower jaw; they can stay unused if you do not need them. The template contains a coloured bone preview and room for your own model.
 
 In Blender
-1. Kopie der passenden BLEND öffnen. Die T-Pose ist die Bindepose. Das Objekt Avatar ist die Armatur. Die farbige Geometrie „Vorschau“ ist ein entfernbares Hilfsobjekt.
-2. Eigenes Mesh in der Ruhepose anpassen. Beide Füße auf dem Boden platzieren. Blender nutzt +Z oben und Blickrichtung −Y. Den Maßstab der Armatur erhalten. Die Koordinaten in den Rig-JSONs sind in Metern im Blender-System angegeben.
-3. Das Vorschau-Mesh ausblenden oder entfernen. Körper auswählen und zuletzt das Rig aktivieren. Mit Strg+P > Mit automatischen Gewichten binden. In der Gewichtsmalerei vor allem Schultern, Becken, Finger und Knie prüfen.
-4. Kopf oder starre Verkleidungsteile jeweils einem Knochen mit Gewicht 1 zuordnen. Für einen Schweif die Gewichte über die acht Glieder weich verteilen. Formen für Mimik und Mund liegen am eigenen Gesichtsmesh. Die beiden Skelettvorlagen sind absichtlich neutral. Sie enthalten keine fertigen Gesichter oder Kleidung.
-5. Als glTF 2.0 mit Skinning und bei Bedarf Morph Targets exportieren. Beim Import in Three.js die GLB-Namen verwenden. Punkte werden von GLTFLoader aus den Laufzeitnamen entfernt.
+1. Open a copy of the matching BLEND file. The T-pose is the bind pose. The object "Avatar" is the armature. The coloured geometry "Vorschau" is a helper object you can remove.
+2. Fit your own mesh in the rest pose. Put both feet on the floor. Blender uses +Z up and faces −Y. Keep the armature's scale. The coordinates in the rig JSON files are in metres in Blender space.
+3. Hide or remove the preview mesh. Select the body and make the rig active last. Bind with Ctrl+P > With Automatic Weights. Check shoulders, hips, fingers and knees in weight paint.
+4. Assign the head or rigid costume parts to a single bone with weight 1. For a tail, spread the weights softly across the eight links. Face and mouth shapes live on your own face mesh. The two skeleton templates are intentionally neutral; they contain no finished faces or clothes.
+5. Export as glTF 2.0 with skinning and, if needed, morph targets. Use the GLB names when importing into Three.js; GLTFLoader strips dots from runtime names.
 
-Bewegungen testen
-Die beiden Rig-GLBs enthalten ein leichtes, gewichtetes Vorschaumodell in Ruhepose. Die Clips liegen in den Avatar-GLBs. Im Paket stehen Felix.glb und Nova.glb im Ordner Wunschraum und Riva.glb bei der Station. Ein Clip auf einem anderen Rig braucht die passenden Knotennamen und die gleiche Bindepose. Spuren für fehlende Knochen und die Gesichtsformen der Quelle weglassen. Drei Meter Weg bleiben drei Meter, solange die Skalierung am Rig erhalten bleibt. Nach Änderungen an Bein- oder Armlänge die Kontakte mit Boden, Griffen und Sitzflächen neu prüfen.
+Testing motion
+The two rig GLBs contain a light, weighted preview model in rest pose. The animation clips are shipped separately in the shared animation sets (`Animations-no-tail.glb` / `Animations-with-tail.glb`), and are bound to any matching rig by node name. Clips need the matching bone names and the same bind pose; drop tracks for bones the target rig does not have (e.g. tail tracks on a no-tail rig) and face shapes the model does not have. Three metres of walking stay three metres as long as the rig scale is kept. After changing leg or arm lengths, re-check contacts with the floor, handles and seat surfaces.
 
 Test in Three.js
-Beide Vorlagen wurden mit je 26 Clips aus Felix.glb geladen. Der Test hat die vorhandenen Knochen nach Namen zugeordnet und die Posen auf gültige Matrizen geprüft. Ein eigenes neues Mesh muss nach dem Binden separat geprüft werden.
+Both templates were loaded with the full clip set. The test matched available bones by name and checked the poses for valid matrices. A new mesh of your own must be checked separately after binding (see validate_avatar.py).
