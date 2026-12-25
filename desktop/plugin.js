@@ -1442,13 +1442,6 @@ function AvatarPane() {
     })
   }
 
-  if (settingsOpen) {
-    return jsx('div', { style: { height: '100%', overflowY: 'auto' }, children: jsx(SettingsPanel, {}) })
-  }
-  if (editing) {
-    return jsx('div', { style: { height: '100%', overflowY: 'auto' }, children: jsx(RoomEditor, {}) })
-  }
-
   return jsxs('div', {
     style: { position: 'relative', display: 'flex', flexDirection: 'column', height: '100%', minHeight: 240 },
     children: [
@@ -1645,7 +1638,19 @@ function AvatarPane() {
             ]
           })
         ]
-      })
+      }),
+      settingsOpen
+        ? jsx('div', {
+            style: { position: 'absolute', inset: 0, zIndex: 10, overflowY: 'auto', background: 'var(--ui-bg-editor, #0b0f14)' },
+            children: jsx(SettingsPanel, {})
+          })
+        : null,
+      editing
+        ? jsx('div', {
+            style: { position: 'absolute', inset: 0, zIndex: 10, overflowY: 'auto', background: 'var(--ui-bg-editor, #0b0f14)' },
+            children: jsx(RoomEditor, {})
+          })
+        : null
     ]
   })
 }
