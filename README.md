@@ -4,6 +4,15 @@ A 3D room for your agent inside the Hermes Desktop app: `/meet` opens a meeting 
 
 No extra service runs on the client: the desktop plugin half renders a Three.js scene in a tab, the Python half runs as a Hermes dashboard backend.
 
+## Screenshots
+
+| | |
+|---|---|
+| ![Hermine in the room](docs/screenshots/hermine.png) | ![Hermobot in the room](docs/screenshots/hermobot.png) |
+| Hermine | Hermobot |
+| ![Herman at the filing cabinet](docs/screenshots/herman-aktenschrank.png) | |
+| Herman at the filing cabinet (`Rummage`) | |
+
 ## Features
 
 - **Meeting** (`/meet` or ⌘K "Hermes Nook: Meeting"): mic/speaker pickers, start dialog, live transcript, speech input and spoken replies (sentence-pipelined TTS), typed replies while you are away are dimmed
