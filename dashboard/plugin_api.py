@@ -29,12 +29,13 @@ _router = APIRouter()
 PLUGIN_ID = "hermes-nook"
 
 DEFAULTS: dict = {
-    "room": "room-v2",
+    "room": "Wohnung",  # name of the active saved room (key into "rooms")
+    "rooms": None,  # dict name -> layout items; None = seeded from the legacy "layout"
     "avatar": "herman",
     "session": "",  # "" = active session; else pinned session id
     "stt": {"language": "de", "enabled": True},
     "tts": {"enabled": True, "muted": False},
-    "layout": None,  # list of {key, x, z, yaw}; None = DEFAULT_LAYOUT
+    "layout": None,  # list of {key, x, z, yaw} of the active room; None = DEFAULT_LAYOUT
 }
 
 # Default room layout (Wunschraum modules, Metres, yaw in degrees).
@@ -93,20 +94,43 @@ def _assets_dir() -> Path:
     return _pkg_dir() / "assets"
 
 
+_LEGACY_ROOM_NAMES = {"", "room-v2"}
+
+
 def _load() -> dict:
     path = _settings_path()
+    data = None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            merged = dict(DEFAULTS)
-            merged.update(data)
-            merged.pop("voice", None)  # legacy: the TTS voice lives in the Hermes Desktop config
-            return merged
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(parsed, dict):
+            data = parsed
     except FileNotFoundError:
         pass
     except Exception:
-        pass
-    return dict(DEFAULTS)
+        data = None
+    merged = dict(DEFAULTS)
+    if data:
+        merged.update(data)
+    merged.pop("voice", None)  # legacy: the TTS voice lives in the Hermes Desktop config
+    rooms: dict[str, list] = {}
+    raw_rooms = merged.get("rooms")
+    if isinstance(raw_rooms, dict):
+        for name, items in raw_rooms.items():
+            clean = _clean_layout(items)
+            if isinstance(name, str) and name.strip() and clean is not None:
+                rooms[name.strip()[:40]] = clean
+    active = str(merged.get("room") or "").strip()
+    if not rooms:
+        # seed from the legacy single layout (old settings: room "room-v2" + layout)
+        seed_name = active if active not in _LEGACY_ROOM_NAMES else "Wohnung"
+        layout = _clean_layout(merged.get("layout"))
+        rooms = {seed_name: layout if layout is not None else list(DEFAULT_LAYOUT)}
+    if active not in rooms:
+        active = "Wohnung" if "Wohnung" in rooms else next(iter(rooms))
+    merged["rooms"] = rooms
+    merged["room"] = active
+    merged["layout"] = rooms[active]
+    return merged
 
 
 def _save(data: dict) -> dict:
@@ -133,7 +157,118 @@ async def put_settings(payload: dict = Body(...)) -> dict:
             body["layout"] = cleaned
     body.pop("voice", None)  # the TTS voice belongs to the Hermes Desktop config, not the room
     current.update(body)
+    rooms = dict(current.get("rooms") or {})
+    if "layout" in body and current.get("room") in rooms:
+        rooms[current["room"]] = body["layout"]  # keep the active saved room in step
+        current["rooms"] = rooms
     return {"settings": _save(current)}
+
+
+# ---------------------------------------------------------------------------
+# Saved rooms + templates (floor-plan editor)
+
+
+def _assert_room_name(name: str) -> str:
+    cleaned = (name or "").strip()
+    if not cleaned or len(cleaned) > 40 or any(ch in cleaned for ch in "/\\\x00"):
+        raise HTTPException(status_code=400, detail="ungültiger Raumname (1–40 Zeichen, kein / oder \\)")
+    return cleaned
+
+
+def _room_templates() -> list[dict]:
+    """Vorlagen: the layout files shipped in assets/room plus a minimal desk-only layout."""
+    room = _room_dir()
+    templates: list[dict] = []
+    seen: set[str] = set()
+
+    def add(label: str, items) -> None:
+        clean = _clean_layout(items)
+        if not clean:
+            return
+        sig = json.dumps(clean, sort_keys=True)
+        if sig in seen:
+            return
+        seen.add(sig)
+        templates.append({"id": f"t{len(templates) + 1}", "label": label, "items": clean})
+
+    for fname, label in (("Layout.json", "Wohnung"), ("Herman-Room.json", "Wohnung mit Dock")):
+        try:
+            raw = json.loads((room / fname).read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        add(label, raw.get("items") if isinstance(raw, dict) else raw)
+    try:
+        mods = json.loads((room / "Module.json").read_text(encoding="utf-8"))
+    except Exception:
+        mods = {}
+    minimal = []
+    for key in ("Desk", "DeskChair", "Dock"):
+        d = mods.get(key) if isinstance(mods, dict) else None
+        if isinstance(d, dict) and isinstance(d.get("pos"), list) and len(d["pos"]) >= 3:
+            minimal.append({"key": key, "x": d["pos"][0], "z": d["pos"][2], "yaw": int(d.get("yaw") or 0)})
+    add("Nur Schreibtisch", minimal)
+    add("Standard", list(DEFAULT_LAYOUT))
+    return templates
+
+
+def _rooms_payload(settings: dict | None = None) -> dict:
+    s = settings or _load()
+    return {"active": s["room"], "rooms": s["rooms"], "templates": _room_templates()}
+
+
+@_router.get("/rooms")
+async def get_rooms() -> dict:
+    return _rooms_payload()
+
+
+@_router.put("/rooms")
+async def put_room(payload: dict = Body(...)) -> dict:
+    """Save the editor's layout as room ``name`` (create or overwrite); ``activate`` switches to it."""
+    name = _assert_room_name(str(payload.get("name") or ""))
+    layout = _clean_layout(payload.get("layout"))
+    if layout is None:
+        raise HTTPException(status_code=400, detail="layout muss eine Liste sein")
+    cur = _load()
+    rooms = dict(cur.get("rooms") or {})
+    rooms[name] = layout
+    cur["rooms"] = rooms
+    if payload.get("activate") is True or cur.get("room") == name:
+        cur["room"] = name
+        cur["layout"] = layout
+    saved = _save(cur)
+    return {"settings": saved, **_rooms_payload(saved)}
+
+
+@_router.post("/rooms/activate")
+async def activate_room(payload: dict = Body(...)) -> dict:
+    name = _assert_room_name(str(payload.get("name") or ""))
+    cur = _load()
+    rooms = cur.get("rooms") or {}
+    if name not in rooms:
+        raise HTTPException(status_code=404, detail=f"Raum {name!r} gibt es nicht")
+    cur["room"] = name
+    cur["layout"] = rooms[name]
+    saved = _save(cur)
+    return {"settings": saved, **_rooms_payload(saved)}
+
+
+@_router.delete("/rooms")
+async def delete_room(name: str = Query(..., min_length=1)) -> dict:
+    target = _assert_room_name(name)
+    cur = _load()
+    rooms = dict(cur.get("rooms") or {})
+    if target not in rooms:
+        raise HTTPException(status_code=404, detail=f"Raum {target!r} gibt es nicht")
+    if len(rooms) <= 1:
+        raise HTTPException(status_code=400, detail="der letzte Raum kann nicht gelöscht werden")
+    rooms.pop(target)
+    cur["rooms"] = rooms
+    if cur.get("room") == target:
+        nxt = "Wohnung" if "Wohnung" in rooms else next(iter(rooms))
+        cur["room"] = nxt
+        cur["layout"] = rooms[nxt]
+    saved = _save(cur)
+    return {"settings": saved, **_rooms_payload(saved)}
 
 
 @_router.get("/bootstrap")
@@ -167,6 +302,7 @@ async def bootstrap() -> dict:
         "layout": layout,
         "default_layout": DEFAULT_LAYOUT,
         "settings": settings,
+        "room": settings.get("room") or "",
         "avatars": _avatar_choices(),
     }
 

@@ -74,6 +74,8 @@ const $vendorJs = atom('') // bundled Three.js (inline in the srcdoc iframe)
 const $sceneStatus = atom('lädt …')
 const $sceneErr = atom('')
 const $layout = atom([]) // [{ key, x, z, yaw }] — editable room layout
+const $roomInfo = atom({ active: '', rooms: {}, templates: [] }) // saved rooms + floor-plan templates
+const $newRoom = atom('') // name typed in the editor for "save as"
 const $modDefs = atom({}) // Module.json definitions (boxes, anchors, pos)
 const $edit = atom(false) // Grundriss-Editor sichtbar
 const $sel = atom(-1) // selected layout index
@@ -163,6 +165,23 @@ function sendSceneInit() {
   $sceneStatus.set(tr('building'))
 }
 
+function applyRoomInfo(payload) {
+  if (!payload) return
+  $roomInfo.set({
+    active: String(payload.active || ''),
+    rooms: payload.rooms && typeof payload.rooms === 'object' ? payload.rooms : {},
+    templates: Array.isArray(payload.templates) ? payload.templates : []
+  })
+}
+
+function refreshRoomInfo() {
+  if (!pluginCtx) return
+  pluginCtx
+    .rest('/rooms')
+    .then(applyRoomInfo)
+    .catch(() => {})
+}
+
 async function loadBootstrap(ctx) {
   try {
     const b = await ctx.rest('/bootstrap')
@@ -178,6 +197,7 @@ async function loadBootstrap(ctx) {
     if (Array.isArray(b.avatars)) $avatars.set(b.avatars)
     $layout.set((b.layout || []).map((it) => ({ key: it.key, x: it.x, z: it.z, yaw: it.yaw || 0 })))
     $settings.set(b.settings || {})
+    refreshRoomInfo()
     const ttsCfg = (b.settings && b.settings.tts) || {}
     if (ttsCfg.muted === true) $mutedAgent.set(true)
     if (ttsCfg.enabled === false) $mutedAgent.set(true)
@@ -1223,6 +1243,12 @@ function RoomEditor() {
   const defs = useValue($modDefs)
   const sel = useValue($sel)
   const msg = useValue($layoutMsg)
+  const roomInfo = useValue($roomInfo)
+  const newRoom = useValue($newRoom)
+
+  useEffect(() => {
+    if (!roomInfo.active) refreshRoomInfo()
+  }, [])
 
   const issues = layoutIssues(items, defs)
   const bad = new Set()
@@ -1260,15 +1286,74 @@ function RoomEditor() {
   const modKeys = Object.keys(defs).filter((k) => k !== 'Room' && k !== 'Light' && k !== 'Rug')
   const selItem = sel >= 0 && sel < items.length ? items[sel] : null
 
+  const selStyle = { fontSize: 11, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--ui-stroke-secondary)', background: 'transparent', color: 'inherit' }
+
+  const cleanItems = () =>
+    $layout.get().map((it) => ({ key: it.key, x: +Number(it.x).toFixed(3), z: +Number(it.z).toFixed(3), yaw: it.yaw || 0 }))
+
+  const applyRoomResult = (res, msgKey) => {
+    if (res && res.settings) {
+      $settings.set(res.settings)
+      applyRoomInfo(res)
+      const next = (res.settings.layout || []).map((it) => ({ key: it.key, x: it.x, z: it.z, yaw: it.yaw || 0 }))
+      $layout.set(next)
+      $sel.set(-1)
+      postScene({ t: 'layout', items: next })
+    }
+    if (msgKey) $layoutMsg.set(tr(msgKey))
+  }
+
   const save = () => {
-    const clean = $layout.get().map((it) => ({ key: it.key, x: +Number(it.x).toFixed(3), z: +Number(it.z).toFixed(3), yaw: it.yaw || 0 }))
+    const clean = cleanItems()
+    const name = roomInfo.active || 'Wohnung'
     pluginCtx
-      .rest('/settings', { method: 'PUT', body: { layout: clean } })
-      .then(() => {
+      .rest('/rooms', { method: 'PUT', body: { name, layout: clean } })
+      .then((res) => {
+        applyRoomInfo(res)
         $layoutMsg.set(tr('saved'))
         postScene({ t: 'layout', items: clean })
       })
       .catch((e) => $layoutMsg.set(tr('saveFailedPrefix') + String(e && e.message ? e.message : e)))
+  }
+
+  const saveAs = () => {
+    const name = String($newRoom.get() || '').trim()
+    if (!name) {
+      $layoutMsg.set(tr('roomNameNeeded'))
+      return
+    }
+    pluginCtx
+      .rest('/rooms', { method: 'PUT', body: { name, layout: cleanItems(), activate: true } })
+      .then((res) => {
+        $newRoom.set('')
+        applyRoomResult(res, 'roomSavedAs')
+      })
+      .catch((e) => $layoutMsg.set(tr('saveFailedPrefix') + String(e && e.message ? e.message : e)))
+  }
+
+  const activateRoom = (name) => {
+    if (!name || name === roomInfo.active) return
+    pluginCtx
+      .rest('/rooms/activate', { method: 'POST', body: { name } })
+      .then((res) => applyRoomResult(res, 'roomLoaded'))
+      .catch((e) => $layoutMsg.set(tr('saveFailedPrefix') + String(e && e.message ? e.message : e)))
+  }
+
+  const removeRoom = () => {
+    const name = roomInfo.active
+    if (!name) return
+    pluginCtx
+      .rest('/rooms?name=' + encodeURIComponent(name), { method: 'DELETE' })
+      .then((res) => applyRoomResult(res, 'roomDeleted'))
+      .catch((e) => $layoutMsg.set(tr('saveFailedPrefix') + String(e && e.message ? e.message : e)))
+  }
+
+  const useTemplate = (id) => {
+    const tpl = (roomInfo.templates || []).find((x) => x.id === id)
+    if (!tpl) return
+    $layout.set((tpl.items || []).map((it) => ({ key: it.key, x: it.x, z: it.z, yaw: it.yaw || 0 })))
+    $sel.set(-1)
+    $layoutMsg.set(tr('templateLoaded'))
   }
 
   const sidePanel = { flex: '0 1 230px', minWidth: 190, display: 'flex', flexDirection: 'column', gap: 8 }
@@ -1428,6 +1513,64 @@ function RoomEditor() {
           jsxs('div', {
             style: sidePanel,
             children: [
+              jsxs('div', {
+                style: { display: 'flex', flexDirection: 'column', gap: 4 },
+                children: [
+                  jsx('div', { style: { fontSize: 10, opacity: 0.7 }, children: t('roomLabel') }),
+                  jsxs('div', {
+                    style: { display: 'flex', gap: 4, alignItems: 'center' },
+                    children: [
+                      jsx('select', {
+                        id: 'felix-room-select',
+                        value: roomInfo.active || '',
+                        style: { ...selStyle, flex: '1 1 auto' },
+                        onChange: (e) => activateRoom(e.target.value),
+                        children: Object.keys(roomInfo.rooms || {})
+                          .sort((a, b) => a.localeCompare(b))
+                          .map((n) =>
+                            jsx('option', { value: n, children: `${n} (${(roomInfo.rooms[n] || []).length})` }, n)
+                          )
+                      }),
+                      jsx('button', {
+                        id: 'felix-room-del',
+                        className: 'hn-btn hn-btn-sm',
+                        onClick: removeRoom,
+                        children: '🗑'
+                      })
+                    ]
+                  }),
+                  jsx('select', {
+                    id: 'felix-room-template',
+                    value: '',
+                    style: selStyle,
+                    onChange: (e) => useTemplate(e.target.value),
+                    children: [
+                      jsx('option', { value: '', children: t('roomTemplate') }),
+                      ...(roomInfo.templates || []).map((tpl) =>
+                        jsx('option', { value: tpl.id, children: `${tpl.label} (${(tpl.items || []).length})` }, tpl.id)
+                      )
+                    ]
+                  }),
+                  jsxs('div', {
+                    style: { display: 'flex', gap: 4 },
+                    children: [
+                      jsx('input', {
+                        id: 'felix-room-newname',
+                        style: { ...selStyle, flex: '1 1 auto', minWidth: 0, boxSizing: 'border-box' },
+                        value: newRoom,
+                        placeholder: t('roomNewPh'),
+                        onChange: (e) => $newRoom.set(e.target.value)
+                      }),
+                      jsx('button', {
+                        id: 'felix-room-saveas',
+                        className: 'hn-btn hn-btn-sm',
+                        onClick: saveAs,
+                        children: t('roomSaveAs')
+                      })
+                    ]
+                  })
+                ]
+              }),
               selItem
                 ? jsxs('div', {
                     style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
@@ -2123,6 +2266,15 @@ export default {
         saved: 'saved ✓',
         saveFailedPrefix: 'Save failed: ',
         roomEditorTitle: 'Edit room',
+        roomLabel: 'Room',
+        roomTemplate: 'Template …',
+        roomNewPh: 'name for the new room',
+        roomSaveAs: 'Save as',
+        roomLoaded: 'room loaded ✓',
+        roomSavedAs: 'saved as new room ✓',
+        roomDeleted: 'room deleted',
+        roomNameNeeded: 'enter a name for the new room',
+        templateLoaded: 'template loaded — "Save as" to keep it',
         moveHint: 'Tap or drag furniture to move',
         remove: 'Remove',
         addModule: 'Add module …',
@@ -2190,6 +2342,15 @@ export default {
         saved: 'gespeichert ✓',
         saveFailedPrefix: 'Speichern fehlgeschlagen: ',
         roomEditorTitle: 'Raum einrichten',
+        roomLabel: 'Raum',
+        roomTemplate: 'Vorlage …',
+        roomNewPh: 'Name für neuen Raum',
+        roomSaveAs: 'Speichern als',
+        roomLoaded: 'Raum geladen ✓',
+        roomSavedAs: 'als neuer Raum gespeichert ✓',
+        roomDeleted: 'Raum gelöscht',
+        roomNameNeeded: 'Bitte einen Namen für den neuen Raum eingeben',
+        templateLoaded: 'Vorlage geladen — mit "Speichern als" sichern',
         moveHint: 'Möbel antippen/anziehen zum Verschieben',
         remove: 'Entfernen',
         addModule: 'Modul hinzufügen …',
