@@ -71,7 +71,7 @@ const $chat = atom([]) // [{ who: 'user'|'agent', text, dim? }]
 const $draft = atom('')
 const $sceneHtml = atom('') // scene.html from backend bootstrap
 const $vendorJs = atom('') // bundled Three.js (inline in the srcdoc iframe)
-const $sceneStatus = atom('lädt …')
+const $sceneStatus = atom('')
 const $sceneErr = atom('')
 const $layout = atom([]) // [{ key, x, z, yaw }] — editable room layout
 const $roomInfo = atom({ active: '', rooms: {}, templates: [] }) // saved rooms + floor-plan templates
@@ -1010,7 +1010,7 @@ function SettingsPanel() {
         }
         $settings.set(r.settings)
         if (body.avatar && body.avatar !== (prev.avatar || 'herman')) $avatarKey.set($avatarKey.get() + 1)
-        $settingsMsg.set('gespeichert ✓')
+        $settingsMsg.set(tr('saved'))
       })
       .catch((e) => $settingsMsg.set(tr('errorPrefix') + String(e && e.message ? e.message : e)))
   }
@@ -1031,7 +1031,7 @@ function SettingsPanel() {
             id: 'nook-settings-close',
             className: 'hn-btn hn-btn-sm',
             onClick: () => $settingsOpen.set(false),
-            children: 'Zurück zur Kamera'
+            children: t('backToCamera')
           })
         ]
       }),
@@ -1085,7 +1085,7 @@ function SettingsPanel() {
             id: 'nook-set-save',
             className: 'hn-btn hn-btn-primary',
             onClick: save,
-            children: 'Speichern'
+            children: t('save')
           }),
           jsx('button', {
             id: 'nook-set-room',
@@ -1094,14 +1094,14 @@ function SettingsPanel() {
               $settingsOpen.set(false)
               $edit.set(true)
             },
-            children: 'Raum einrichten (Grundriss)'
+            children: t('roomEditOpen')
           })
         ]
       }),
       jsx('div', { children: msg }),
       jsx('div', {
         style: { fontSize: 11, opacity: 0.6 },
-        children: 'STT/TTS: Hermes-Config (stt.* / tts.*), Raum-Layout per Grundriss.'
+        children: t('settingsHint')
       })
     ]
   })
@@ -1305,7 +1305,7 @@ function RoomEditor() {
 
   const save = () => {
     const clean = cleanItems()
-    const name = roomInfo.active || 'Wohnung'
+    const name = roomInfo.active || 'Living Room'
     pluginCtx
       .rest('/rooms', { method: 'PUT', body: { name, layout: clean } })
       .then((res) => {
@@ -1370,7 +1370,7 @@ function RoomEditor() {
             id: 'nook-edit-close',
             className: 'hn-btn hn-btn-sm',
             onClick: () => $edit.set(false),
-            children: 'Zurück zur Kamera'
+            children: t('backToCamera')
           })
         ]
       }),
@@ -1589,7 +1589,7 @@ function RoomEditor() {
                           $layout.set($layout.get().filter((_, k) => k !== sel))
                           $sel.set(-1)
                         },
-                        children: 'Entfernen'
+                        children: t('remove')
                       })
                     ]
                   })
@@ -1625,7 +1625,7 @@ function RoomEditor() {
                     id: 'nook-edit-save',
                     className: 'hn-btn hn-btn-sm hn-btn-primary',
                     onClick: save,
-                    children: 'Übernehmen'
+                    children: t('apply')
                   }),
                   jsx('span', { children: msg })
                 ]
@@ -1758,20 +1758,20 @@ function AvatarPane() {
                     id: 'nook-edit-open',
                     className: 'hn-btn hn-btn-sm',
                     onClick: () => $edit.set(true),
-                    children: 'Grundriss'
+                    children: t('floorPlan')
                   }),
                   jsx('button', {
                     id: 'nook-window-close',
                     title: t('closeWindow'),
                     className: 'hn-btn hn-btn-sm',
                     onClick: () => closeNookWorkspace(),
-                    children: '✕ Fenster'
+                    children: t('closeWindowBtn')
                   }),
                   jsx('button', {
                     id: 'nook-settings-open',
                     className: 'hn-btn hn-btn-sm',
                     onClick: () => $settingsOpen.set(true),
-                    children: 'Einstellungen'
+                    children: t('settings')
                   }),
                   meeting
                     ? jsx('button', {
@@ -1788,7 +1788,7 @@ function AvatarPane() {
                         id: 'nook-meet-start-pane',
                         className: 'hn-btn hn-btn-sm hn-btn-primary',
                         onClick: () => startMeeting(),
-                        children: '▶ Meeting starten'
+                        children: t('startMeetingBtn')
                       }),
                   jsx('button', {
                     id: 'nook-mute-agent',
@@ -1809,7 +1809,7 @@ function AvatarPane() {
                           stopMeetingAudio()
                           closeNookWorkspace()
                         },
-                        children: '■ Beenden'
+                        children: t('stopMeetingBtn')
                       })
                     : null
                 ]
@@ -2265,6 +2265,8 @@ export default {
         settingsHint: 'STT/TTS: Hermes config (stt.* / tts.*), room layout via floor plan.',
         saved: 'saved ✓',
         saveFailedPrefix: 'Save failed: ',
+        floorPlan: 'Floor plan',
+        startMeetingBtn: '▶ Start meeting',
         roomEditorTitle: 'Edit room',
         roomLabel: 'Room',
         roomTemplate: 'Template …',
@@ -2341,6 +2343,8 @@ export default {
         settingsHint: 'STT/TTS: Hermes-Config (stt.* / tts.*), Raum-Layout per Grundriss.',
         saved: 'gespeichert ✓',
         saveFailedPrefix: 'Speichern fehlgeschlagen: ',
+        floorPlan: 'Grundriss',
+        startMeetingBtn: '▶ Meeting starten',
         roomEditorTitle: 'Raum einrichten',
         roomLabel: 'Raum',
         roomTemplate: 'Vorlage …',

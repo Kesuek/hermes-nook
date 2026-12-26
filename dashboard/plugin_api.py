@@ -29,7 +29,7 @@ _router = APIRouter()
 PLUGIN_ID = "hermes-nook"
 
 DEFAULTS: dict = {
-    "room": "Wohnung",  # name of the active saved room (key into "rooms")
+    "room": "Living Room",  # name of the active saved room (key into "rooms")
     "rooms": None,  # dict name -> layout items; None = seeded from the legacy "layout"
     "avatar": "herman",
     "session": "",  # "" = active session; else pinned session id
@@ -122,11 +122,11 @@ def _load() -> dict:
     active = str(merged.get("room") or "").strip()
     if not rooms:
         # seed from the legacy single layout (old settings: room "room-v2" + layout)
-        seed_name = active if active not in _LEGACY_ROOM_NAMES else "Wohnung"
+        seed_name = active if active not in _LEGACY_ROOM_NAMES else "Living Room"
         layout = _clean_layout(merged.get("layout"))
         rooms = {seed_name: layout if layout is not None else list(DEFAULT_LAYOUT)}
     if active not in rooms:
-        active = "Wohnung" if "Wohnung" in rooms else next(iter(rooms))
+        active = "Living Room" if "Living Room" in rooms else next(iter(rooms))
     merged["rooms"] = rooms
     merged["room"] = active
     merged["layout"] = rooms[active]
@@ -171,7 +171,7 @@ async def put_settings(payload: dict = Body(...)) -> dict:
 def _assert_room_name(name: str) -> str:
     cleaned = (name or "").strip()
     if not cleaned or len(cleaned) > 40 or any(ch in cleaned for ch in "/\\\x00"):
-        raise HTTPException(status_code=400, detail="ungültiger Raumname (1–40 Zeichen, kein / oder \\)")
+        raise HTTPException(status_code=400, detail="invalid room name (1-40 chars, no / or \\)")
     return cleaned
 
 
@@ -191,7 +191,7 @@ def _room_templates() -> list[dict]:
         seen.add(sig)
         templates.append({"id": f"t{len(templates) + 1}", "label": label, "items": clean})
 
-    for fname, label in (("Layout.json", "Wohnung"), ("Herman-Room.json", "Wohnung mit Dock")):
+    for fname, label in (("Layout.json", "Living room"), ("Herman-Room.json", "Living room with dock")):
         try:
             raw = json.loads((room / fname).read_text(encoding="utf-8"))
         except Exception:
@@ -206,7 +206,7 @@ def _room_templates() -> list[dict]:
         d = mods.get(key) if isinstance(mods, dict) else None
         if isinstance(d, dict) and isinstance(d.get("pos"), list) and len(d["pos"]) >= 3:
             minimal.append({"key": key, "x": d["pos"][0], "z": d["pos"][2], "yaw": int(d.get("yaw") or 0)})
-    add("Nur Schreibtisch", minimal)
+    add("Desk only", minimal)
     add("Standard", list(DEFAULT_LAYOUT))
     return templates
 
@@ -227,7 +227,7 @@ async def put_room(payload: dict = Body(...)) -> dict:
     name = _assert_room_name(str(payload.get("name") or ""))
     layout = _clean_layout(payload.get("layout"))
     if layout is None:
-        raise HTTPException(status_code=400, detail="layout muss eine Liste sein")
+        raise HTTPException(status_code=400, detail="layout must be a list")
     cur = _load()
     rooms = dict(cur.get("rooms") or {})
     rooms[name] = layout
@@ -245,7 +245,7 @@ async def activate_room(payload: dict = Body(...)) -> dict:
     cur = _load()
     rooms = cur.get("rooms") or {}
     if name not in rooms:
-        raise HTTPException(status_code=404, detail=f"Raum {name!r} gibt es nicht")
+        raise HTTPException(status_code=404, detail=f"unknown room {name!r}")
     cur["room"] = name
     cur["layout"] = rooms[name]
     saved = _save(cur)
@@ -258,13 +258,13 @@ async def delete_room(name: str = Query(..., min_length=1)) -> dict:
     cur = _load()
     rooms = dict(cur.get("rooms") or {})
     if target not in rooms:
-        raise HTTPException(status_code=404, detail=f"Raum {target!r} gibt es nicht")
+        raise HTTPException(status_code=404, detail=f"unknown room {target!r}")
     if len(rooms) <= 1:
-        raise HTTPException(status_code=400, detail="der letzte Raum kann nicht gelöscht werden")
+        raise HTTPException(status_code=400, detail="the last room cannot be deleted")
     rooms.pop(target)
     cur["rooms"] = rooms
     if cur.get("room") == target:
-        nxt = "Wohnung" if "Wohnung" in rooms else next(iter(rooms))
+        nxt = "Living Room" if "Living Room" in rooms else next(iter(rooms))
         cur["room"] = nxt
         cur["layout"] = rooms[nxt]
     saved = _save(cur)

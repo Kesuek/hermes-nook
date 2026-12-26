@@ -1,8 +1,8 @@
-"""hermes-nook — Agent-Half (SDK).
+"""hermes-nook — agent half (SDK).
 
-Registriert den /meet Slash-Command. Der Handler ist absichtlich winzig: er
-erzeugt kein UI im Backend, sondern schickt ein Event an die Desktop-Haelfte
-(plugin.hermes-nook.meet.open), die den Dialog oeffnet.
+Registers the /meet slash command (emits the meet.open event the Desktop half turns
+into the meeting dialog) and the nook_scene tool (station/eat/emote commands to the
+3D room), plus the avatar-builder skill.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ plugin = Plugin()
 plugin.skill(
     "avatar-builder",
     "skills/avatar-builder/SKILL.md",
-    description="Eigene Avatare bauen: Rig-Vorlagen, 26 Clips, Mimik-Morphs, Validierung",
+    description="Build custom avatars and furniture for Hermes Nook (rig templates, clips, morphs, validation)",
 )
 
 
@@ -25,8 +25,8 @@ def meet(ctx: CommandContext, raw_args: str = "") -> str:
     """Open the meeting dialog in the desktop app."""
     try:
         ctx.services.events.emit("meet.open", {})
-    except Exception as exc:  # noqa: BLE001 — eine Meldung ist besser als ein Crash
-        return f"Meeting konnte nicht geöffnet werden: {exc}"
+    except Exception as exc:  # noqa: BLE001 — a message beats a crash
+        return f"Could not open the meeting: {exc}"
     return ""
 
 
