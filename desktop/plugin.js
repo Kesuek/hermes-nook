@@ -495,7 +495,7 @@ function safeSubmit(sid, text) {
   try {
     const res = host.composer.submit(sid || null, text)
     const done = res && typeof res.then === 'function' ? res : Promise.resolve(res)
-    /* Composer nicht gemountet (z. B. während der Felix-Tab vorn ist) ->
+    /* Composer nicht gemountet (z. B. während der Nook-Tab vorn ist) ->
        fail-closed false vom App-Composer: direkt über das Gateway einreichen. */
     return done.then((ok) => (ok ? true : viaRpc()))
   } catch {
@@ -662,7 +662,7 @@ function cleanForSpeech(text) {
 }
 
 /* Sätze einzeln synthetisieren: das erste Audio spielt, während der nächste
-   Satz noch generiert — die Felix-Stimme (VoxCPM2, ~1,2x Echtzeit) startet so
+   Satz noch generiert — die Stimme (VoxCPM2, ~1,2x Echtzeit) startet so
    nach dem ersten kurzen Satz statt erst nach dem ganzen Text. */
 function splitSentences(text) {
   const parts = String(text || '')
@@ -845,7 +845,7 @@ function MeetDialog() {
             children: [
               jsx('div', { style: { fontSize: 15, fontWeight: 600 }, children: t('meetingTitle') }),
               jsx('button', {
-                id: 'felix-meet-x',
+                id: 'nook-meet-x',
                 title: t('closeEsc'),
                 className: 'hn-btn hn-btn-sm',
                 onClick: close,
@@ -860,7 +860,7 @@ function MeetDialog() {
                 children: [
                   jsx('div', { style: label, children: t('microphone') }),
                   jsx('select', {
-                    id: 'felix-meet-mic',
+                    id: 'nook-meet-mic',
                     style: select,
                     value: micId,
                     onChange: (e) => $micId.set(e.target.value),
@@ -874,7 +874,7 @@ function MeetDialog() {
                 children: [
                   jsx('div', { style: label, children: t('speaker') }),
                   jsx('select', {
-                    id: 'felix-meet-spk',
+                    id: 'nook-meet-spk',
                     style: select,
                     value: spkId,
                     onChange: (e) => $spkId.set(e.target.value),
@@ -889,8 +889,8 @@ function MeetDialog() {
           jsxs('div', {
             style: actions,
             children: [
-              jsx('button', { id: 'felix-meet-cancel', className: btn(false), onClick: close, children: t('cancel') }),
-              jsx('button', { id: 'felix-meet-start', className: btn(true), onClick: start, children: t('startMeeting') })
+              jsx('button', { id: 'nook-meet-cancel', className: btn(false), onClick: close, children: t('cancel') }),
+              jsx('button', { id: 'nook-meet-start', className: btn(true), onClick: start, children: t('startMeeting') })
             ]
           })
         ]
@@ -910,7 +910,7 @@ function MeetChip() {
     style: { display: 'inline-flex', alignItems: 'center', gap: 6 },
     children: [
       jsx('button', {
-        id: 'felix-meet-chip',
+        id: 'nook-meet-chip',
         title: 'Hermes Nook',
         className: meeting ? 'hn-btn hn-btn-sm hn-btn-primary' : 'hn-btn hn-btn-sm',
         onClick: () => $meetOpen.set(!open),
@@ -928,7 +928,7 @@ function MeetChip() {
 
 let workspaceDisposer = null
 
-function closeFelixWorkspace() {
+function closeNookWorkspace() {
   if (!workspaceDisposer) return false
   try {
     workspaceDisposer()
@@ -940,7 +940,7 @@ function closeFelixWorkspace() {
 }
 
 function startMeeting() {
-  openFelixWorkspace()
+  openNookWorkspace()
   $meeting.set(true)
   $meetOpen.set(false)
   touchActivity()
@@ -952,7 +952,7 @@ function startMeeting() {
   }, 2600)
 }
 
-function openFelixWorkspace() {
+function openNookWorkspace() {
   /* host.openWorkspace dockt die Raum-Ansicht als Tab in die Hauptzone und
      zeigt sie sofort — das verlässliche „Fenster" neben dem Chat. */
   if (typeof host.openWorkspace !== 'function') return false
@@ -1028,7 +1028,7 @@ function SettingsPanel() {
         children: [
           jsx('span', { style: { fontWeight: 600 }, children: t('settings') }),
           jsx('button', {
-            id: 'felix-settings-close',
+            id: 'nook-settings-close',
             className: 'hn-btn hn-btn-sm',
             onClick: () => $settingsOpen.set(false),
             children: 'Zurück zur Kamera'
@@ -1039,7 +1039,7 @@ function SettingsPanel() {
         children: [
           jsx('div', { style: lbl, children: t('sessionLabel') }),
           jsx('input', {
-            id: 'felix-set-session',
+            id: 'nook-set-session',
             style: inp,
             value: fSession,
             placeholder: t('sessionPh'),
@@ -1051,7 +1051,7 @@ function SettingsPanel() {
         children: [
           jsx('div', { style: lbl, children: t('avatar') }),
           jsx('select', {
-            id: 'felix-set-avatar',
+            id: 'nook-set-avatar',
             style: sel,
             value: fAvatar,
             onChange: (e) => $fAvatar.set(e.target.value),
@@ -1068,7 +1068,7 @@ function SettingsPanel() {
         children: [
           jsx('div', { style: lbl, children: t('livingIdle') }),
           jsx('input', {
-            id: 'felix-set-living',
+            id: 'nook-set-living',
             type: 'number',
             min: 5,
             max: 3600,
@@ -1082,13 +1082,13 @@ function SettingsPanel() {
         style: { display: 'flex', gap: 6, flexWrap: 'wrap' },
         children: [
           jsx('button', {
-            id: 'felix-set-save',
+            id: 'nook-set-save',
             className: 'hn-btn hn-btn-primary',
             onClick: save,
             children: 'Speichern'
           }),
           jsx('button', {
-            id: 'felix-set-room',
+            id: 'nook-set-room',
             className: 'hn-btn',
             onClick: () => {
               $settingsOpen.set(false)
@@ -1367,7 +1367,7 @@ function RoomEditor() {
         children: [
           jsx('span', { style: { fontWeight: 600 }, children: t('roomEditorTitle') }),
           jsx('button', {
-            id: 'felix-edit-close',
+            id: 'nook-edit-close',
             className: 'hn-btn hn-btn-sm',
             onClick: () => $edit.set(false),
             children: 'Zurück zur Kamera'
@@ -1521,7 +1521,7 @@ function RoomEditor() {
                     style: { display: 'flex', gap: 4, alignItems: 'center' },
                     children: [
                       jsx('select', {
-                        id: 'felix-room-select',
+                        id: 'nook-room-select',
                         value: roomInfo.active || '',
                         style: { ...selStyle, flex: '1 1 auto' },
                         onChange: (e) => activateRoom(e.target.value),
@@ -1532,7 +1532,7 @@ function RoomEditor() {
                           )
                       }),
                       jsx('button', {
-                        id: 'felix-room-del',
+                        id: 'nook-room-del',
                         className: 'hn-btn hn-btn-sm',
                         onClick: removeRoom,
                         children: '🗑'
@@ -1540,7 +1540,7 @@ function RoomEditor() {
                     ]
                   }),
                   jsx('select', {
-                    id: 'felix-room-template',
+                    id: 'nook-room-template',
                     value: '',
                     style: selStyle,
                     onChange: (e) => useTemplate(e.target.value),
@@ -1555,14 +1555,14 @@ function RoomEditor() {
                     style: { display: 'flex', gap: 4 },
                     children: [
                       jsx('input', {
-                        id: 'felix-room-newname',
+                        id: 'nook-room-newname',
                         style: { ...selStyle, flex: '1 1 auto', minWidth: 0, boxSizing: 'border-box' },
                         value: newRoom,
                         placeholder: t('roomNewPh'),
                         onChange: (e) => $newRoom.set(e.target.value)
                       }),
                       jsx('button', {
-                        id: 'felix-room-saveas',
+                        id: 'nook-room-saveas',
                         className: 'hn-btn hn-btn-sm',
                         onClick: saveAs,
                         children: t('roomSaveAs')
@@ -1577,13 +1577,13 @@ function RoomEditor() {
                     children: [
                       jsx('span', { style: { fontWeight: 600 }, children: `${selItem.key}  (${Number(selItem.x).toFixed(2)}, ${Number(selItem.z).toFixed(2)}) ${selItem.yaw || 0}°` }),
                       jsx('button', {
-                        id: 'felix-edit-rot',
+                        id: 'nook-edit-rot',
                         className: 'hn-btn hn-btn-sm',
                         onClick: () => updateItem(sel, { yaw: (((selItem.yaw || 0) + 90) % 360) }),
                         children: '↻ 90°'
                       }),
                       jsx('button', {
-                        id: 'felix-edit-del',
+                        id: 'nook-edit-del',
                         className: 'hn-btn hn-btn-sm',
                         onClick: () => {
                           $layout.set($layout.get().filter((_, k) => k !== sel))
@@ -1598,7 +1598,7 @@ function RoomEditor() {
                 style: { display: 'flex', gap: 6, alignItems: 'center' },
                 children: [
                   jsx('select', {
-                    id: 'felix-edit-add',
+                    id: 'nook-edit-add',
                     value: '',
                     style: { fontSize: 12, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--ui-stroke-secondary)', background: 'transparent', color: 'inherit', width: '100%' },
                     onChange: (e) => {
@@ -1622,7 +1622,7 @@ function RoomEditor() {
                 style: { display: 'flex', gap: 6, alignItems: 'center', justifyContent: 'space-between' },
                 children: [
                   jsx('button', {
-                    id: 'felix-edit-save',
+                    id: 'nook-edit-save',
                     className: 'hn-btn hn-btn-sm hn-btn-primary',
                     onClick: save,
                     children: 'Übernehmen'
@@ -1711,7 +1711,7 @@ function AvatarPane() {
               },
               style: { flex: '1 1 auto', width: '100%', border: 0, display: 'block', minHeight: 160 }
             },
-            'felix-iframe-' + avatarKey
+            'nook-iframe-' + avatarKey
           )
         : jsx('div', {
             style: {
@@ -1755,27 +1755,27 @@ function AvatarPane() {
                 style: { display: 'inline-flex', gap: 6, flexWrap: 'wrap' },
                 children: [
                   jsx('button', {
-                    id: 'felix-edit-open',
+                    id: 'nook-edit-open',
                     className: 'hn-btn hn-btn-sm',
                     onClick: () => $edit.set(true),
                     children: 'Grundriss'
                   }),
                   jsx('button', {
-                    id: 'felix-window-close',
+                    id: 'nook-window-close',
                     title: t('closeWindow'),
                     className: 'hn-btn hn-btn-sm',
-                    onClick: () => closeFelixWorkspace(),
+                    onClick: () => closeNookWorkspace(),
                     children: '✕ Fenster'
                   }),
                   jsx('button', {
-                    id: 'felix-settings-open',
+                    id: 'nook-settings-open',
                     className: 'hn-btn hn-btn-sm',
                     onClick: () => $settingsOpen.set(true),
                     children: 'Einstellungen'
                   }),
                   meeting
                     ? jsx('button', {
-                        id: 'felix-mute-user',
+                        id: 'nook-mute-user',
                         className: 'hn-btn hn-btn-sm',
                         onClick: () => {
                           const next = !$mutedUser.get()
@@ -1785,13 +1785,13 @@ function AvatarPane() {
                         children: mutedUser ? t('micOffBtn') : t('micOnBtn')
                       })
                     : jsx('button', {
-                        id: 'felix-meet-start-pane',
+                        id: 'nook-meet-start-pane',
                         className: 'hn-btn hn-btn-sm hn-btn-primary',
                         onClick: () => startMeeting(),
                         children: '▶ Meeting starten'
                       }),
                   jsx('button', {
-                    id: 'felix-mute-agent',
+                    id: 'nook-mute-agent',
                     className: 'hn-btn hn-btn-sm',
                     onClick: () => {
                       const next = !$mutedAgent.get()
@@ -1802,12 +1802,12 @@ function AvatarPane() {
                   }),
                   meeting
                     ? jsx('button', {
-                        id: 'felix-meet-stop',
+                        id: 'nook-meet-stop',
                         className: 'hn-btn hn-btn-sm hn-btn-danger',
                         onClick: () => {
                           $meeting.set(false)
                           stopMeetingAudio()
-                          closeFelixWorkspace()
+                          closeNookWorkspace()
                         },
                         children: '■ Beenden'
                       })
@@ -1817,7 +1817,7 @@ function AvatarPane() {
             ]
           }),
           jsx('div', {
-            id: 'felix-chat-log',
+            id: 'nook-chat-log',
             ref: chatRef,
             style: {
               pointerEvents: 'auto',
@@ -1847,7 +1847,7 @@ function AvatarPane() {
             style: { pointerEvents: 'auto', display: 'flex', gap: 6 },
             children: [
               jsx('input', {
-                id: 'felix-meet-input',
+                id: 'nook-meet-input',
                 value: draft,
                 placeholder: away ? t('msgAway') : t('msgPlaceholder'),
                 onChange: (e) => $draft.set(e.target.value),
@@ -1864,14 +1864,14 @@ function AvatarPane() {
                   color: 'inherit'
                 }
               }),
-              jsx('button', { id: 'felix-meet-send', className: 'hn-btn hn-btn-primary', onClick: send, children: t('send') })
+              jsx('button', { id: 'nook-meet-send', className: 'hn-btn hn-btn-primary', onClick: send, children: t('send') })
             ]
           }),
           jsxs('div', {
             style: { pointerEvents: 'auto', display: 'flex', gap: 6, fontSize: 11 },
             children: [
               jsx('select', {
-                id: 'felix-meet-mic-2',
+                id: 'nook-meet-mic-2',
                 value: micId,
                 onChange: (e) => {
                   $micId.set(e.target.value)
@@ -1880,7 +1880,7 @@ function AvatarPane() {
                 children: mics.map((x) => jsx('option', { value: x.id, children: x.label }, x.id))
               }),
               jsx('select', {
-                id: 'felix-meet-spk-2',
+                id: 'nook-meet-spk-2',
                 value: spkId,
                 onChange: (e) => $spkId.set(e.target.value),
                 children: spks.map((x) => jsx('option', { value: x.id, children: x.label }, x.id))
@@ -2038,7 +2038,7 @@ function touchActivity() {
 }
 
 /* Meeting-Idle: wenn eine Weile nichts passiert (nach dem Sprechen), steht
-   Felix auf und geht an eine Station (Fenster/Akten/Küche). Jedes Event bricht
+   Der Avatar steht auf und geht an eine Station (Fenster/Akten/Küche). Jedes Event bricht
    das ab; message.start schickt ihn zurück an den Schreibtisch. */
 function sendEmote(name) {
   postScene({ t: 'cmd', name: 'emote', value: name })
@@ -2411,7 +2411,7 @@ export default {
         id: 'hermes-nook.window.close',
         label: tr('palClose'),
         keywords: ['meet', 'fenster', 'schließen', 'close', 'window', 'avatar'],
-        run: () => closeFelixWorkspace()
+        run: () => closeNookWorkspace()
       }
     })
 
@@ -2423,7 +2423,7 @@ export default {
         label: tr('palMeet'),
         keywords: ['meet', 'agent', 'avatar', 'meeting'],
         run: () => {
-          openFelixWorkspace()
+          openNookWorkspace()
           $meetOpen.set(true)
         }
       }

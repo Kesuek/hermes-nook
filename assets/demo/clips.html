@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Felix · Animationen</title>
+<title>Hermes Nook · Animationen</title>
 <style>
   :root { color-scheme: dark; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0f16; color: #dbe7f3;
@@ -27,7 +27,7 @@
 <body>
 <canvas id="c"></canvas>
 <div id="panel">
-  <h1>Felix · Animationen</h1>
+  <h1>Hermes Nook · Animationen</h1>
   <div class="row">
     <button id="all">▶ Alle durchspielen</button>
     <label><input type="checkbox" id="once"> nur einmal</label>
@@ -114,7 +114,7 @@ new GLTFLoader().load('../room/Herman.glb', (gltf) => {
     btn.dataset.running = '1'; btn.textContent = '■ Stopp'; cyclePlay(names, 0)
   })
   play('Relax' in actions ? 'Relax' : names[0])
-  document.title = 'Felix clips: ' + names.length
+  document.title = 'Hermes Nook clips: ' + names.length
   window.__clips = { names, play, actions, get current() { return currentName } }
 }, undefined, (e) => { nowEl.textContent = 'Ladefehler: ' + (e && e.message ? e.message : e) })
 

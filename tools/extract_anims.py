@@ -174,7 +174,7 @@ def compact_only_anim_refs(j: dict, keep_accs: set[int]) -> dict:
 
 def main() -> int:
     src_ohne = W / "Herman.glb"
-    src_mit = W / "Felix.glb"
+    src_mit = W / "Hermine.glb"
     src_dock = W / "Hermobot.glb"
     out_ohne = W / "Animations-no-tail.glb"
     out_mit = W / "Animations-with-tail.glb"
@@ -255,7 +255,7 @@ def main() -> int:
         print(f"geschrieben: {out.name}: {len(j['animations'])} Clips, {len(j['nodes'])} Knoten, {out.stat().st_size/1e3:.0f} kB")
 
     # Avatare von Animationen befreien (Buffer kompaktieren)
-    for name in ("Felix", "Nous-Girl", "Herman", "Hermine", "Hermobot"):
+    for name in ("Herman", "Hermine", "Hermobot"):
         p = W / f"{name}.glb"
         j, binc = read_glb(p)
         if "animations" not in j:

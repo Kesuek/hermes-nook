@@ -1,7 +1,8 @@
 name: hermes-nook
 label: Hermes Nook
-version: 0.3.0
-description: "3D room for your agent in the Hermes Desktop: /meet opens a meeting with a webcam-like view into the room, STT/TTS, chat transcript, live status, authored furniture and a living mode; room, avatar, voice and session are configurable. No extra service on the client."
+version: 0.4.0
+requires_hermes: ">=1.1.0"
+description: "3D room for your agent in the Hermes Desktop: /meet opens a meeting with a webcam-like view into a furnished room, STT/TTS through Hermes' speech stack, chat transcript, saved rooms/templates, custom avatars and furniture, and a living mode."
 author: Kesuek
 kind: desktop
 license: MIT

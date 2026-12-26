@@ -2,8 +2,9 @@
  "coordinateSystem": "glTF +Y up, meters",
  "fps": 24,
  "actors": [
-  "Felix.glb",
-  "Nous-Girl.glb"
+  "Herman.glb",
+  "Hermine.glb",
+  "Hermobot.glb"
  ],
  "actions": {
   "Sit": {

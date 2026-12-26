@@ -20,7 +20,6 @@ const ctx = {
     restCalls.push(path)
     if (path === '/bootstrap') return { scene_html: '<html></html>', layout: [{ key: 'Bed', x: 0, z: 0, yaw: 0 }], modules: { Bed: { boxes: [[0, 0.3, 0, 1, 0.7, 2]] } }, aktionen: {} }
     if (path.startsWith('/asset')) return { b64: '' }
-    if (path === '/voices') return { current: 'felix', available: ['felix', 'testvox', 'lena'], source: 'test' }
     if (path === '/settings') return { settings: {} }
     if (path === '/tts') return { ok: true, mime: 'audio/wav', b64: '' }
     if (path === '/stt') return { ok: true, transcript: 'hallo' }

@@ -880,7 +880,7 @@ function cancelPendingOnce() {
 }
 
 /* Möbel-Clip zum aktuellen Avatar-Clip: gleicher Name → mitspielen, alle
-   anderen Möbel-Clips ausblenden (Schublade geht auf, wenn Felix rumkramt). */
+   anderen Möbel-Clips ausblenden (Schublade geht auf, wenn der Avatar rumkramt). */
 function syncModuleClips(name, loop) {
   /* Sitzplatz-Clips der DiningGroup heissen DiningSit_L1 … -> Suffix des gewaehlten Platzes */
   const seat = state.station === 'dining' && state.diningSeat ? state.diningSeat : ''
