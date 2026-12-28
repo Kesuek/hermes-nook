@@ -98,5 +98,36 @@ class SettingsWriteTest(unittest.TestCase):
         self.assertNotIn("pinned", on_disk)
 
 
+class TtsCleanupTest(unittest.TestCase):
+    def test_tts_deletes_all_provider_files(self):
+        import asyncio
+
+        with tempfile.TemporaryDirectory() as d:
+            main = pathlib.Path(d) / "audio.wav"
+            part = pathlib.Path(d) / "audio-part2.wav"
+            main.write_bytes(b"RIFF0000")
+            part.write_bytes(b"RIFF1111")
+
+            class NS:
+                pass
+
+            svc = NS()
+            svc.services = NS()
+            svc.services.media = NS()
+            audio = NS()
+            audio.paths = [str(main), str(part)]
+            audio.provider = "fake"
+            svc.services.media.synthesize = lambda text: audio
+            orig = pa._dashboard_services
+            pa._dashboard_services = svc
+            try:
+                res = asyncio.run(pa.tts({"text": "hallo"}))
+            finally:
+                pa._dashboard_services = orig
+            self.assertTrue(res.get("ok"))
+            self.assertFalse(main.exists(), "main TTS temp file must be deleted")
+            self.assertFalse(part.exists(), "TTS part temp file must be deleted")
+
+
 if __name__ == "__main__":
     unittest.main()

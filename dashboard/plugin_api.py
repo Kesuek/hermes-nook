@@ -592,10 +592,13 @@ async def tts(payload: dict = Body(...)) -> dict:
     fp = paths[0]
     try:
         data = Path(fp).read_bytes()
+    except OSError as exc:
+        return {"ok": False, "error": f"TTS-Audiodatei nicht lesbar: {exc}"}
     finally:
-        for extra in paths[1:]:
+        # every file the SDK provider wrote (main + parts) is temp only
+        for produced in paths:
             try:
-                Path(extra).unlink()
+                Path(produced).unlink()
             except OSError:
                 pass
     ext = os.path.splitext(fp)[1].lower()

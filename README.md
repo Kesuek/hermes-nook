@@ -21,7 +21,7 @@ No extra service runs on the client: the desktop plugin half renders a Three.js 
 - **Avatars**: whatever avatar GLBs exist — builtin Herman/Hermine/Hermobot, skinned GLBs in `assets/room/`, and user-local `plugin-data/<id>/avatars/*.glb`; the settings dropdown is filled from disk
 - **Shared animation sets**: avatars carry only mesh + skeleton + morph targets; clips come from `Animations-no-tail.glb` / `Animations-with-tail.glb`
 - **Furniture clips**: each furniture GLB carries its own animation; a clip named like the avatar clip plays in sync (e.g. `Rummage` opens the cabinet drawer while the avatar rummages)
-- **Fully offline**: Three.js 0.170 + GLTFLoader ship bundled in `assets/vendor/` (injected inline into the scene iframe), no CDN request at runtime
+- **Scene fully offline**: Three.js 0.170 + GLTFLoader, room/furniture/avatar GLBs and animation sets ship bundled in the package (Three is injected inline into the scene iframe); the scene makes no CDN or network request at runtime — only the speech routes talk to the configured speech providers
 - **Living mode**: after 25 s without session activity the avatar wanders (stations + random floor points), cooks longer, eats at the dining table, sleeps in bed or charges at the dock for hours; any session event brings it back to the desk
 - **Speech**: STT/TTS via the Hermes SDK (`services.media`) — the TTS voice and providers come from the Hermes config; avatar + room are configurable in the settings panel (the meeting follows the currently active session)
 
@@ -81,15 +81,20 @@ via the SDK's `services.media` — the same providers the native media tools use
   transcript is the only thing kept (in the session chat). The temporary WAV is
   deleted right after transcription; no audio is stored by the plugin.
 - **Text-to-speech**: the spoken reply text (cleaned, max ~300 characters / 3
-  sentences) is sent to the configured TTS provider; the returned audio plays in
-  the renderer and is kept in memory only (object URLs are revoked).
+  sentences) is sent to the configured TTS provider. The SDK provider writes the
+  result to temporary files; the route reads them into memory and deletes
+  **all** generated files right away (main file and parts). Playback uses
+  in-memory blob/object URLs, which are revoked when the clip ends or is
+  cancelled — the plugin keeps no audio on disk.
 - **Costs**: usage is billed by the configured provider under the user's own
   account/credentials; the plugin adds no fee and no crediting of its own.
   Local providers (e.g. a local VoxCPM/edge server) cost nothing per request.
-  Each utterance/reply triggers exactly one STT or up to three TTS requests.
+  Typically one STT request per spoken utterance and up to three TTS requests
+  (one per sentence) per reply; the provider may chunk or batch internally.
 - **Data handling**: provider retention/logging policies apply as with any other
-  Hermes speech usage. No audio, transcripts or text are sent anywhere else;
-  nothing is written to disk beyond the deleted temp file.
+  Hermes speech usage; the configured providers may use network transports and
+  their own internal chunking. No audio, transcripts or text are sent anywhere
+  else by the plugin; nothing is kept on disk beyond the deleted temp files.
 
 ## Bundled Three.js — provenance
 

@@ -63,9 +63,14 @@ function installGlobals() {
     removeEventListener() {}
   }
   globalThis.Audio = class {
-    constructor() { this.onended = null; this.onerror = null }
+    constructor(url) {
+      this.url = url
+      this.onended = null
+      this.onerror = null
+      this.paused = false
+    }
     play() { return Promise.resolve() }
-    pause() {}
+    pause() { this.paused = true }
   }
 }
 
@@ -256,6 +261,27 @@ const callsAfterEnd = gum.calls
 T.setUserMuted(false)
 await sleep(20)
 assert(gum.calls === callsAfterEnd, 'unmute after meeting end does not open the mic')
+/* mic device switch while muted must not request a capture */
+T.startMeeting()
+await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+T.setUserMuted(true)
+const callsMuted = gum.calls
+await T.startMic() // what the mic-device select handler does
+assert(gum.calls === callsMuted, 'mic switch while muted does not request getUserMedia')
+T.setUserMuted(false) // restore unmuted state for the following tests
+T.stopMeetingAndClose()
+await sleep(10)
+
+/* failed workspace open aborts before any capture starts */
+const goodOpen = host.openWorkspace
+host.openWorkspace = () => null // host refused the room tab
+const callsFailOpen = gum.calls
+T.startMeeting()
+await sleep(40)
+assert(T.$meeting.get() === false, 'failed workspace open does not start a meeting')
+assert(gum.calls === callsFailOpen && T.meet.stream === null, 'failed workspace open does not open the mic')
+host.openWorkspace = goodOpen
+gum.mode = 'resolve'
 console.log('failed open + mute/unmute edges: ok')
 
 /* ---------------- 3. late STT result after close is discarded ------------ */
@@ -269,6 +295,7 @@ submits.length = 0
 T.$chat.set([])
 T.startMeeting()
 await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+assert(T.meet.stream !== null, 'meeting capture active')
 const pcm = [new Float32Array(48000 * 0.4)]
 void T.finishUtterance(pcm)
 await waitFor(() => resolveStt !== null)
@@ -295,9 +322,9 @@ T.startMeeting()
 await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
 assert(T.meet.session === 'sess-1', 'meeting session captured (sess-1)')
 const origActive = host.state.activeSessionId
-host.state.activeSessionId = { get: () => 'sess-2' } // user switches session mid-STT
 void T.finishUtterance(pcm)
 await waitFor(() => pendingStt2 !== null)
+host.state.activeSessionId = { get: () => 'sess-2' } // session changes WHILE /stt is in flight
 pendingStt2({ ok: true, transcript: 'bound hello' })
 pendingStt2 = null
 await sleep(50)
@@ -336,16 +363,62 @@ restHook = (path, opts) => {
 }
 T.startMeeting()
 await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+/* events without a session id are rejected during a meeting */
+host.__emit('message.start', { payload: {} })
+host.__emit('message.complete', { payload: { text: 'ohne session' } })
+await sleep(50)
+assert(ttsPaths.length === 0, 'event without session id is ignored in a meeting')
+assert(T.$chat.get().length === 0, 'event without session id does not enter the chat')
+/* reply from another session is ignored */
+host.__emit('message.start', { session_id: 'other-session', payload: {} })
 host.__emit('message.complete', { session_id: 'other-session', payload: { text: 'fremde antwort' } })
 await sleep(50)
 assert(ttsPaths.length === 0, 'reply from another session is not spoken')
+/* bound session turn is spoken */
+host.__emit('message.start', { session_id: 'sess-1', payload: {} })
 host.__emit('message.complete', { session_id: 'sess-1', payload: { text: 'Eigene Antwort.' } })
 await waitFor(() => ttsPaths.length > 0)
 assert(ttsPaths.length > 0, 'reply for the bound session is spoken')
+await sleep(60)
+/* turn/epoch binding + restart stops old playback and resets chat */
+const before = ttsPaths.length
+host.__emit('message.start', { session_id: 'sess-1', payload: {} })
+host.__emit('message.delta', { session_id: 'sess-1', payload: { text: 'halbes' } })
+assert(T.$chat.get().some((m) => String(m.text || '').includes('halbes')), 'delta streams in the current turn')
+T.startMeeting() // restart while the meeting is running
+await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+assert(T.$chat.get().length === 0, 'restart clears the old chat')
+host.__emit('message.delta', { session_id: 'sess-1', payload: { text: 'alt-fragment' } })
+host.__emit('message.complete', { session_id: 'sess-1', payload: { text: 'alte antwort' } })
+await sleep(80)
+assert(T.$chat.get().length === 0, 'late delta/complete of the old turn is ignored after restart')
+assert(ttsPaths.length === before, 'old turn reply is not spoken after restart')
+/* running playback is stopped by a meeting restart */
+const audiosBefore = []
+const OldAudio = globalThis.Audio
+globalThis.Audio = class extends OldAudio {
+  constructor(url) { super(url); audiosBefore.push(this) }
+}
+const holdTts = restHook
+restHook = (path, opts) => {
+  if (path === '/tts') return { ok: true, mime: 'audio/wav', b64: '' }
+  return holdTts ? holdTts(path, opts) : undefined
+}
+host.__emit('message.start', { session_id: 'sess-1', payload: {} })
+host.__emit('message.complete', { session_id: 'sess-1', payload: { text: 'Langer Satz.' } })
+await waitFor(() => T.meet.audio !== null)
+assert(T.meet.audio !== null, 'playback started')
+const playing = T.meet.audio
+T.startMeeting() // restart while audio plays
+await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+await sleep(30)
+assert(playing.paused === true, 'restart pauses/stops the old playback')
+assert(T.meet.stopAudioResolve === null, 'cancelled playback waiter is resolved')
+globalThis.Audio = OldAudio
 restHook = null
 T.stopMeetingAndClose()
 await sleep(20)
-console.log('spoken reply binding: ok')
+console.log('spoken reply binding + turn epoch + restart: ok')
 
 /* ---------------- 6. dispose while a mic grant is pending ---------------- */
 gum.calls = 0

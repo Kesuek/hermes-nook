@@ -81,7 +81,7 @@ const $edit = atom(false) // Grundriss-Editor sichtbar
 const $sel = atom(-1) // selected layout index
 const $layoutMsg = atom('')
 const $voiceMsg = atom('') // Mic/STT/TTS-Statusmeldung
-const $settings = atom({}) // backend settings (session pin, tts/stt flags, room layout, avatar)
+const $settings = atom({}) // backend settings (tts/stt flags, room layout, avatar)
 const $settingsOpen = atom(false) // Einstellungen-Panel im Pane
 const $sceneInfo = atom({ station: '', walking: false, phase: '', loop: '', loopDur: 0 }) // letzte scene.state-Meldung
 const $settingsMsg = atom('')
@@ -106,8 +106,12 @@ function liveSessionId() {
 
 function matchSession(ev) {
   const want = liveSessionId()
-  if (!want) return !$meeting.get() // fail closed: a meeting without a bound session accepts nothing
   const sid = String((ev && (ev.session_id || ev.sessionId)) || '')
+  if ($meeting.get()) {
+    /* A live meeting only accepts events with the confirmed bound session id. */
+    return !!want && !!sid && sid === want
+  }
+  if (!want) return true
   return !sid || sid === want
 }
 
@@ -255,6 +259,7 @@ function phaseLabel(p) {
 /* ------------------------------------------------------------------ */
 
 let streamMsg = null
+let meetTurnEpoch = -1 // meeting epoch of the turn currently streaming; -1 = none
 
 function chatPush(m) {
   const next = [...$chat.get(), m]
@@ -295,7 +300,6 @@ const meet = {
   buf: null,
   poll: null,
   rec: null,
-  proc: null,
   src: null,
   sink: null,
   sampleRate: 48000,
@@ -316,7 +320,8 @@ const meet = {
      captured at start. micGen invalidates pending getUserMedia grants. */
   epoch: 0,
   session: '',
-  micGen: 0
+  micGen: 0,
+  stopAudioResolve: null
 }
 let ttsUrl = ''
 
@@ -365,6 +370,7 @@ function stopMic() {
 }
 
 async function startMic() {
+  if (!$meeting.get() || $mutedUser.get()) return // muted/closed: capture stays off
   stopMic()
   const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : null
   if (!md || !md.getUserMedia) {
@@ -608,6 +614,13 @@ function stopSpeech() {
       a.onerror = null
       a.pause()
     } catch {}
+    const r = meet.stopAudioResolve
+    meet.stopAudioResolve = null
+    if (r) {
+      try {
+        r()
+      } catch {}
+    }
   }
   for (const u of [speechAudioUrl, ttsUrl]) {
     if (!u) continue
@@ -742,11 +755,23 @@ async function playClip(url, epoch) {
       await audio.setSinkId(spk)
     } catch {}
   }
-  if (epoch !== speechEpoch) return
+  if (epoch !== speechEpoch) {
+    try {
+      audio.pause()
+    } catch {}
+    return
+  }
   await new Promise((resolve) => {
-    audio.onended = resolve
-    audio.onerror = resolve
-    audio.play().then(() => {}, () => resolve())
+    /* stopSpeech() resolves this waiter so a cancelled playback never leaves
+       the speaker loop (and its pending synth URL) hanging. */
+    const done = () => {
+      if (meet.stopAudioResolve === done) meet.stopAudioResolve = null
+      resolve()
+    }
+    meet.stopAudioResolve = done
+    audio.onended = done
+    audio.onerror = done
+    audio.play().then(() => {}, () => done())
   })
   if (meet.audio === audio) meet.audio = null
 }
@@ -842,6 +867,9 @@ function endMeeting() {
     greetTimer = null
   }
   $meeting.set(false)
+  meetTurnEpoch = -1
+  streamMsg = null
+  $chat.set([])
   stopMeetingAudio()
 }
 
@@ -1025,7 +1053,8 @@ function closeNookWorkspace() {
 }
 
 function startMeeting() {
-  openNookWorkspace()
+  if ($meeting.get()) endMeeting() // restart: kill the old mic/speech/turn first
+  if (!openNookWorkspace()) return // no room tab -> no meeting, no capture
   $meeting.set(true)
   $meetOpen.set(false)
   touchActivity()
@@ -1046,7 +1075,7 @@ function openNookWorkspace() {
   if (typeof host.openWorkspace !== 'function') return false
   try {
     if (!workspaceDisposer) {
-      workspaceDisposer = host.openWorkspace('hermes-nook', {
+      const disposer = host.openWorkspace('hermes-nook', {
         title: 'Hermes Nook',
         minWidth: 420,
         render: () => jsx(AvatarPane, {}),
@@ -1055,6 +1084,8 @@ function openNookWorkspace() {
           if ($meeting.get()) endMeeting()
         }
       })
+      if (typeof disposer !== 'function') return false
+      workspaceDisposer = disposer
     }
     return true
   } catch (e) {
@@ -1759,7 +1790,9 @@ function AvatarPane() {
     const text = String($draft.get() || '').trim()
     if (!text) return
     $draft.set('')
-    void submitUserText(text)
+    void submitUserText(text).then((ok) => {
+      if (!ok && !$draft.get()) $draft.set(text) // keep the draft when the host rejected it
+    })
   }
 
   return jsxs('div', {
@@ -2141,6 +2174,7 @@ function bindEvents(ctx) {
     host.onEvent('message.start', (ev) => {
       if (!matchSession(ev)) return
       touchActivity()
+      meetTurnEpoch = $meeting.get() ? meet.epoch : -1
       streamBegin()
       bump('thinking', 20000)
       const info = $sceneInfo.get()
@@ -2148,6 +2182,7 @@ function bindEvents(ctx) {
     }),
     host.onEvent('message.delta', (ev) => {
       if (!matchSession(ev)) return
+      if ($meeting.get() && meetTurnEpoch !== meet.epoch) return // fragment of an older turn
       touchActivity()
       const p = (ev && ev.payload) || {}
       if (typeof p.text === 'string') streamDelta(p.text)
@@ -2168,11 +2203,14 @@ function bindEvents(ctx) {
     host.onEvent('tool.complete', (ev) => matchSession(ev) && touchActivity() && bump('working', 4000)),
     host.onEvent('message.complete', (ev) => {
       if (!matchSession(ev)) return
+      if ($meeting.get() && meetTurnEpoch !== meet.epoch) return // late result of an older turn
       touchActivity()
       const payload = (ev && ev.payload) || {}
       const text = typeof payload.text === 'string' ? payload.text : ''
       const finalText = streamFinish(text)
-      if ($meeting.get() && finalText) {
+      const wasMeetingTurn = $meeting.get() && meetTurnEpoch === meet.epoch
+      meetTurnEpoch = -1
+      if (wasMeetingTurn && finalText) {
         void speak(finalText)
       } else {
         bump('speaking', 3000)
