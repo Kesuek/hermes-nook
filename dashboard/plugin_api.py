@@ -553,7 +553,7 @@ async def stt(request: Request) -> dict:
         mime = str(getattr(up, "content_type", "") or "").split(";")[0].lower()
         suffix = _AUDIO_EXT.get(mime, ".webm")
     if not raw:
-        raise HTTPException(status_code=400, detail="Audio ist leer")
+        raise HTTPException(status_code=400, detail="audio is empty")
     if len(raw) > 30 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="audio is too large")
     media = _sdk_media()
