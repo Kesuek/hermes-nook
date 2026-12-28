@@ -22,6 +22,7 @@ import os
 import tempfile
 from pathlib import Path
 
+import re
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 _router = APIRouter()
@@ -278,13 +279,38 @@ async def delete_room(name: str = Query(..., min_length=1)) -> dict:
     return {"settings": saved, **_rooms_payload(saved)}
 
 
+_VENDOR_PLACEHOLDER = "<!--THREE_VENDOR-->"
+
+
+def _scene_document() -> str:
+    """Packaged scene.html with the bundled Three.js build inlined server-side.
+
+    The desktop half only turns this complete document into a data: URL and
+    mounts it in the SDK's <SandboxedFrame> (opaque origin, allow-scripts) —
+    no script assembly in plugin.js, no unsandboxed srcdoc.
+    """
+    base = _assets_dir()
+    scene_path = base / "scene.html"
+    try:
+        html = scene_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"assets/scene.html fehlt im Plugin-Paket: {exc}") from exc
+    vendor_path = base / "vendor" / "three.iife.min.js"
+    try:
+        vendor_js = vendor_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"assets/vendor/three.iife.min.js fehlt: {exc}") from exc
+    if _VENDOR_PLACEHOLDER in html:
+        # a literal "</script" inside the bundle would close the inline tag
+        safe = re.sub(r"</script", lambda _m: "<\\/script", vendor_js, flags=re.IGNORECASE)
+        html = html.replace(_VENDOR_PLACEHOLDER, "<script>" + safe + "</script>")
+    return html
+
+
 @_router.get("/bootstrap")
 async def bootstrap() -> dict:
     """Everything the pane needs to build the scene: HTML, module defs, layout, settings."""
     base = _assets_dir()
-    scene_path = base / "scene.html"
-    if not scene_path.exists():
-        raise HTTPException(status_code=500, detail="assets/scene.html fehlt im Plugin-Paket")
     room = base / "room"
 
     def _json(name: str) -> dict:
@@ -296,14 +322,8 @@ async def bootstrap() -> dict:
 
     settings = _load()
     layout = settings.get("layout") or DEFAULT_LAYOUT
-    vendor_path = base / "vendor" / "three.iife.min.js"
-    try:
-        vendor_js = vendor_path.read_text(encoding="utf-8")
-    except Exception:
-        vendor_js = ""
     return {
-        "scene_html": scene_path.read_text(encoding="utf-8"),
-        "vendor_js": vendor_js,
+        "scene_html": _scene_document(),
         "modules": _module_catalog(),
         "aktionen": _json("Actions.json"),
         "layout": layout,
@@ -436,15 +456,6 @@ async def asset(name: str = Query(..., min_length=1, max_length=120)) -> dict:
         raise HTTPException(status_code=404, detail=f"asset fehlt: {name}")
     raw = path.read_bytes()
     return {"name": name, "size": len(raw), "b64": base64.b64encode(raw).decode("ascii")}
-
-
-@_router.get("/vendor")
-async def vendor() -> dict:
-    """Bundled Three.js (base64) — fallback when /bootstrap did not carry vendor_js."""
-    path = _assets_dir() / "vendor" / "three.iife.min.js"
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="vendor bundle fehlt")
-    return {"name": path.name, "b64": base64.b64encode(path.read_bytes()).decode("ascii")}
 
 
 @_router.get("/health")

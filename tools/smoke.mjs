@@ -3,7 +3,7 @@
    microphone grants, late STT results, session binding of transcripts and
    spoken replies, composer rejection (no retry), dispose cleanup. */
 import plugin, { __test } from '../desktop/plugin.js'
-import { host, __setBundles } from '@hermes/plugin-sdk'
+import { host, __setBundles, SandboxedFrame } from '@hermes/plugin-sdk'
 
 /* ---------------- fakes for the renderer APIs ---------------------------- */
 const acs = []
@@ -158,6 +158,18 @@ function walk(node, depth = 0) {
     return
   }
   if (node.props && node.props.children != null) walk(node.props.children, depth + 1)
+}
+function findNodes(node, pred, out = [], depth = 0) {
+  if (!node || depth > 60) return out
+  if (Array.isArray(node)) { node.forEach((n) => findNodes(n, pred, out, depth + 1)); return out }
+  if (typeof node !== 'object') return out
+  if (pred(node)) out.push(node)
+  if (typeof node.type === 'function') {
+    findNodes(node.type({ ...(node.props || {}) }), pred, out, depth + 1)
+    return out
+  }
+  if (node.props && node.props.children != null) findNodes(node.props.children, pred, out, depth + 1)
+  return out
 }
 let renders = 0
 for (const r of registrations) {
@@ -419,6 +431,46 @@ restHook = null
 T.stopMeetingAndClose()
 await sleep(20)
 console.log('spoken reply binding + turn epoch + restart: ok')
+
+/* ---------------- 5b. scene goes through the SDK sandbox (data: URL) ------- */
+T.startMeeting()
+await waitFor(() => workspace !== null && workspace.render)
+const paneTree = workspace.render()
+const frames = findNodes(paneTree, (n) => n.type === SandboxedFrame)
+assert(frames.length === 1, 'scene is rendered with the SDK <SandboxedFrame>')
+assert(String(frames[0].props.src).startsWith('data:text/html;charset=utf-8,'), 'SandboxedFrame src is a data: URL')
+assert(decodeURIComponent(String(frames[0].props.src).split(',').slice(1).join(',')) === '<html></html>', 'data URL carries the packaged scene document')
+assert(findNodes(paneTree, (n) => n.props && Object.prototype.hasOwnProperty.call(n.props, 'srcDoc')).length === 0, 'no srcDoc is built in plugin.js')
+T.stopMeetingAndClose()
+await sleep(10)
+console.log('scene sandbox via SandboxedFrame: ok')
+
+/* ---------------- 5c. ordinary chat outside a meeting never enters the log - */
+T.startMeeting()
+await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+T.stopMeetingAndClose()
+await sleep(10)
+assert(T.$meeting.get() === false && T.$chat.get().length === 0, 'meeting closed, log empty')
+T.$draft.set('entwurf aus meeting A')
+const ttsBeforeOrdinary = ttsPaths.length
+host.__emit('message.start', { session_id: 'sess-1', payload: {} })
+host.__emit('message.delta', { session_id: 'sess-1', payload: { text: 'normale antwort' } })
+host.__emit('message.complete', { session_id: 'sess-1', payload: { text: 'normale antwort fertig' } })
+await sleep(60)
+assert(T.$chat.get().length === 0, 'ordinary chat while closed does not enter the Nook transcript')
+assert(ttsPaths.length === ttsBeforeOrdinary, 'ordinary chat while closed is not spoken')
+T.startMeeting() // meeting B
+await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+assert(T.$chat.get().length === 0, 'meeting B starts with an empty log')
+assert(T.$draft.get() === '', 'meeting B starts with an empty draft')
+host.__emit('message.delta', { session_id: 'sess-1', payload: { text: 'spaet von A' } })
+host.__emit('message.complete', { session_id: 'sess-1', payload: { text: 'spaete antwort A' } })
+await sleep(60)
+assert(T.$chat.get().length === 0, 'replies from the closed meeting A never show in meeting B')
+assert(ttsPaths.length === ttsBeforeOrdinary, 'replies from closed meeting A are not spoken in B')
+T.stopMeetingAndClose()
+await sleep(10)
+console.log('chat/draft bound to meeting lifetime: ok')
 
 /* ---------------- 6. dispose while a mic grant is pending ---------------- */
 gum.calls = 0

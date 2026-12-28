@@ -98,6 +98,42 @@ class SettingsWriteTest(unittest.TestCase):
         self.assertNotIn("pinned", on_disk)
 
 
+class SceneDocumentTest(unittest.TestCase):
+    def setUp(self):
+        self._orig = sys.modules.get("hermes_constants")
+        self._tmp = tempfile.TemporaryDirectory()
+        mod = types.ModuleType("hermes_constants")
+        mod.get_hermes_home = lambda: self._tmp.name
+        sys.modules["hermes_constants"] = mod
+
+    def tearDown(self):
+        self._tmp.cleanup()
+        if self._orig is not None:
+            sys.modules["hermes_constants"] = self._orig
+        else:
+            sys.modules.pop("hermes_constants", None)
+
+    def test_scene_document_is_self_contained(self):
+        html = pa._scene_document()
+        self.assertNotIn("<!--THREE_VENDOR-->", html)
+        self.assertIn("var __THREE", html)
+        self.assertIn("<script>", html)
+        # inline vendor must not be able to close its script tag early:
+        # its script block ends at the first literal </script>
+        first = html.split("<script>", 1)[1].split("</script>", 1)[0]
+        self.assertNotRegex(first.lower(), r"</script")
+        self.assertIn("<script>", html)
+
+    def test_bootstrap_has_no_separate_vendor_js(self):
+        import asyncio
+
+        res = asyncio.run(pa.bootstrap())
+        self.assertIn("scene_html", res)
+        self.assertNotIn("vendor_js", res)
+        self.assertNotIn("<!--THREE_VENDOR-->", res["scene_html"])
+        self.assertIn("var __THREE", res["scene_html"])
+
+
 class TtsCleanupTest(unittest.TestCase):
     def test_tts_deletes_all_provider_files(self):
         import asyncio

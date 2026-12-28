@@ -7,8 +7,9 @@
  *   -> Dialog: Mikrofon / Lautsprecher / Start Meeting
  *   -> Pane (Webcam-Blick in den Raum) + Meeting-Overlay
  *
- * Szene: iframe (srcdoc = assets/scene.html aus dem Backend). Assets (GLBs) kommen
- * per postMessage-Request -> ctx.rest('/asset?name=…') -> Base64 zurück.
+ * Szene: SDK-<SandboxedFrame> (data:-URL des vom Backend gepackten scene.html,
+ * opaque origin / allow-scripts). Assets (GLBs) kommen per postMessage-Request
+ * -> ctx.rest('/asset?name=…') -> Base64 zurück (data-only messages).
  *
  * Import surface: @hermes/plugin-sdk + react/jsx-runtime + react (disk door).
  */
@@ -20,7 +21,8 @@ import {
   usePluginI18n,
   PANES_AREA,
   PALETTE_AREA,
-  STATUSBAR_AREAS
+  STATUSBAR_AREAS,
+  SandboxedFrame
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useRef } from 'react'
@@ -70,7 +72,6 @@ const $devices = atom({ mics: [], spks: [] })
 const $chat = atom([]) // [{ who: 'user'|'agent', text, dim? }]
 const $draft = atom('')
 const $sceneHtml = atom('') // scene.html from backend bootstrap
-const $vendorJs = atom('') // bundled Three.js (inline in the srcdoc iframe)
 const $sceneStatus = atom('')
 const $sceneErr = atom('')
 const $layout = atom([]) // [{ key, x, z, yaw }] — editable room layout
@@ -128,6 +129,17 @@ function registerFrame(el) {
   if (!el) return
   sceneFrames.add(el)
   paneFrame = el
+}
+
+/* The packaged scene document (vendor inlined server-side) is handed to the SDK
+   sandbox as a data: URL — no srcDoc, no script assembly in the plugin half. */
+let sceneSrcCache = { html: '', url: '' }
+function sceneDataUrl(html) {
+  if (!html) return ''
+  if (sceneSrcCache.html !== html) {
+    sceneSrcCache = { html, url: 'data:text/html;charset=utf-8,' + encodeURIComponent(html) }
+  }
+  return sceneSrcCache.url
 }
 
 function unregisterFrame(el) {
@@ -207,20 +219,6 @@ async function loadBootstrap(ctx) {
     const ttsCfg = (b.settings && b.settings.tts) || {}
     if (ttsCfg.muted === true) $mutedAgent.set(true)
     if (ttsCfg.enabled === false) $mutedAgent.set(true)
-    let vendor = b.vendor_js || ''
-    if (!vendor) {
-      /* aeltere Bootstrap-Antwort ohne vendor_js: Bundle separat holen */
-      try {
-        const v = await ctx.rest('/vendor')
-        if (v && v.b64) {
-          const bin = atob(v.b64)
-          const bytes = new Uint8Array(bin.length)
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-          vendor = new TextDecoder().decode(bytes)
-        }
-      } catch {}
-    }
-    $vendorJs.set(vendor)
     $sceneHtml.set(b.scene_html)
   } catch (e) {
     $sceneErr.set(tr('errBackend') + String(e && e.message ? e.message : e))
@@ -870,6 +868,7 @@ function endMeeting() {
   meetTurnEpoch = -1
   streamMsg = null
   $chat.set([])
+  $draft.set('')
   stopMeetingAudio()
 }
 
@@ -1055,6 +1054,10 @@ function closeNookWorkspace() {
 function startMeeting() {
   if ($meeting.get()) endMeeting() // restart: kill the old mic/speech/turn first
   if (!openNookWorkspace()) return // no room tab -> no meeting, no capture
+  streamMsg = null
+  meetTurnEpoch = -1
+  $chat.set([])
+  $draft.set('')
   $meeting.set(true)
   $meetOpen.set(false)
   touchActivity()
@@ -1745,7 +1748,7 @@ function RoomEditor() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Pane: 3D-Szene (iframe srcDoc) + Meeting-Overlay                    */
+/* Pane: 3D-Szene (SandboxedFrame, data:-URL) + Meeting-Overlay        */
 /* ------------------------------------------------------------------ */
 
 function AvatarPane() {
@@ -1767,7 +1770,6 @@ function AvatarPane() {
   const mics = dv.mics
   const spks = dv.spks
   const sceneHtml = useValue($sceneHtml)
-  const vendorJs = useValue($vendorJs)
   const sceneStatus = useValue($sceneStatus)
   const sceneErr = useValue($sceneErr)
   const voiceMsg = useValue($voiceMsg)
@@ -1801,15 +1803,10 @@ function AvatarPane() {
       cssTag(),
       sceneHtml
         ? jsx(
-            'iframe',
+            SandboxedFrame,
             {
-              title: 'Room',
-              srcDoc: vendorJs
-                ? sceneHtml.replace(
-                    '<!--THREE_VENDOR-->',
-                    () => '<' + 'script>' + vendorJs.split('</' + 'script').join('<' + String.fromCharCode(92) + '/' + 'script') + '</' + 'script>'
-                  )
-                : sceneHtml,
+              src: sceneDataUrl(sceneHtml),
+              title: 'Hermes Nook room',
               ref: (el) => {
                 frameRef.current = el
               },
@@ -2174,7 +2171,8 @@ function bindEvents(ctx) {
     host.onEvent('message.start', (ev) => {
       if (!matchSession(ev)) return
       touchActivity()
-      meetTurnEpoch = $meeting.get() ? meet.epoch : -1
+      if (!$meeting.get()) return // no meeting -> the Nook transcript stays untouched
+      meetTurnEpoch = meet.epoch
       streamBegin()
       bump('thinking', 20000)
       const info = $sceneInfo.get()
@@ -2182,8 +2180,9 @@ function bindEvents(ctx) {
     }),
     host.onEvent('message.delta', (ev) => {
       if (!matchSession(ev)) return
-      if ($meeting.get() && meetTurnEpoch !== meet.epoch) return // fragment of an older turn
       touchActivity()
+      if (!$meeting.get()) return // ordinary chat outside a meeting never enters the Nook log
+      if (meetTurnEpoch !== meet.epoch) return // fragment of an older turn
       const p = (ev && ev.payload) || {}
       if (typeof p.text === 'string') streamDelta(p.text)
       bump('working', 8000)
@@ -2203,14 +2202,17 @@ function bindEvents(ctx) {
     host.onEvent('tool.complete', (ev) => matchSession(ev) && touchActivity() && bump('working', 4000)),
     host.onEvent('message.complete', (ev) => {
       if (!matchSession(ev)) return
-      if ($meeting.get() && meetTurnEpoch !== meet.epoch) return // late result of an older turn
       touchActivity()
+      if (!$meeting.get()) {
+        bump('speaking', 3000) // ordinary desktop chat: animate, never record or speak
+        return
+      }
+      if (meetTurnEpoch !== meet.epoch) return // late result of an older turn
       const payload = (ev && ev.payload) || {}
       const text = typeof payload.text === 'string' ? payload.text : ''
       const finalText = streamFinish(text)
-      const wasMeetingTurn = $meeting.get() && meetTurnEpoch === meet.epoch
       meetTurnEpoch = -1
-      if (wasMeetingTurn && finalText) {
+      if (finalText) {
         void speak(finalText)
       } else {
         bump('speaking', 3000)
@@ -2544,6 +2546,7 @@ export const __test = {
   $meeting,
   $mutedUser,
   $voiceMsg,
+  $draft,
   $avatars,
   $layout,
   $modDefs,
