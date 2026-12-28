@@ -1041,6 +1041,7 @@ let workspaceDisposer = null
 let greetTimer = null
 
 function closeNookWorkspace() {
+  stopRoomTimers()
   if (!workspaceDisposer) return false
   try {
     workspaceDisposer()
@@ -1049,6 +1050,18 @@ function closeNookWorkspace() {
   }
   workspaceDisposer = null
   return true
+}
+
+/* Closing the room tab ends every tab-bound timer; living mode has no window
+   left to animate in (a plain meeting stop keeps the tab and living mode). */
+function stopRoomTimers() {
+  if (livingTimer) {
+    clearTimeout(livingTimer)
+    livingTimer = null
+  }
+  try {
+    stopLiving()
+  } catch {}
 }
 
 function startMeeting() {
@@ -1084,6 +1097,7 @@ function openNookWorkspace() {
         render: () => jsx(AvatarPane, {}),
         onClose: () => {
           workspaceDisposer = null
+          stopRoomTimers()
           if ($meeting.get()) endMeeting()
         }
       })
@@ -2314,7 +2328,7 @@ function bindEvents(ctx) {
     }
     if (timer) clearTimeout(timer)
     if (livingTimer) clearTimeout(livingTimer)
-    if (livingNext) clearTimeout(livingNext)
+    if (livingNext) clearInterval(livingNext)
     if (typeof window !== 'undefined') window.removeEventListener('message', onMessage)
   })
 }
@@ -2393,8 +2407,6 @@ export default {
         phaseLiving: 'alone in the room',
         phasePrefix: 'Phase: ',
         meetingOff: ' · meeting off',
-        floorPlan: 'Floor plan',
-        startMeetingBtn: '▶ Start meeting',
         stopMeetingBtn: '■ Stop',
         micOnBtn: '🎤 Mic on',
         micOffBtn: '🔇 Mic off',
@@ -2470,8 +2482,6 @@ export default {
         phaseLiving: 'allein im Raum',
         phasePrefix: 'Phase: ',
         meetingOff: ' · Meeting aus',
-        floorPlan: 'Grundriss',
-        startMeetingBtn: '▶ Meeting starten',
         stopMeetingBtn: '■ Beenden',
         micOnBtn: '🎤 Mic an',
         micOffBtn: '🔇 Mic aus',

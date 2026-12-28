@@ -17,5 +17,8 @@
 Rebuild and verify with `tools/build_vendor.sh` (needs npm + network for the two
 pinned packages; the script fails if the output hash differs).
 
-Runtime use: `dashboard/plugin_api.py` reads this file and inlines it into the
-scene iframe's `srcdoc`; the plugin makes no CDN/network request for it.
+Runtime use: `dashboard/plugin_api.py` (`_scene_document()`) inlines this file
+server-side into the packaged `scene.html` (placeholder `<!--THREE_VENDOR-->`);
+the desktop half mounts the complete document as a `data:` URL in the SDK's
+`<SandboxedFrame>` (opaque origin, `allow-scripts`) — no `srcdoc`, no script
+assembly in `plugin.js`, and no CDN/network request for it.

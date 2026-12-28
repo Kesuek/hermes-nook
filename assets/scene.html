@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -18,7 +18,7 @@
 <div id="err"></div>
 
 <!--THREE_VENDOR-->
-<script>if (!window.__THREE) document.write('<script src="vendor/three.iife.min.js"><\/script>')</script>
+<script>if (!window.__THREE && new URLSearchParams(location.search).has('direct')) document.write('<script src="vendor/three.iife.min.js"><\/script>')</script>
 
 <script type="module">
 const __V = window.__THREE || {}

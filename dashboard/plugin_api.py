@@ -294,12 +294,12 @@ def _scene_document() -> str:
     try:
         html = scene_path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"assets/scene.html fehlt im Plugin-Paket: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"assets/scene.html missing from the plugin package: {exc}") from exc
     vendor_path = base / "vendor" / "three.iife.min.js"
     try:
         vendor_js = vendor_path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"assets/vendor/three.iife.min.js fehlt: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"assets/vendor/three.iife.min.js missing: {exc}") from exc
     if _VENDOR_PLACEHOLDER in html:
         # a literal "</script" inside the bundle would close the inline tag
         safe = re.sub(r"</script", lambda _m: "<\\/script", vendor_js, flags=re.IGNORECASE)
@@ -453,7 +453,7 @@ async def asset(name: str = Query(..., min_length=1, max_length=120)) -> dict:
         if local.is_file():
             path = local
     if not path.is_file():
-        raise HTTPException(status_code=404, detail=f"asset fehlt: {name}")
+        raise HTTPException(status_code=404, detail=f"asset not found: {name}")
     raw = path.read_bytes()
     return {"name": name, "size": len(raw), "b64": base64.b64encode(raw).decode("ascii")}
 
@@ -531,34 +531,34 @@ async def stt(request: Request) -> dict:
         try:
             body = await request.json()
         except Exception:
-            raise HTTPException(status_code=400, detail="ungültiger JSON-Body")
+            raise HTTPException(status_code=400, detail="invalid JSON body")
         b64 = str((body or {}).get("audio_b64") or "")
         if not b64:
-            raise HTTPException(status_code=400, detail="audio_b64 fehlt")
+            raise HTTPException(status_code=400, detail="audio_b64 is missing")
         mime = str((body or {}).get("mime") or "audio/webm").lower()
         suffix = _AUDIO_EXT.get(mime, ".webm")
         try:
             raw = base64.b64decode(b64, validate=True)
         except Exception:
-            raise HTTPException(status_code=400, detail="audio_b64 ist kein gültiges Base64")
+            raise HTTPException(status_code=400, detail="audio_b64 is not valid base64")
     else:
         try:
             form = await request.form()
         except Exception:
-            raise HTTPException(status_code=400, detail="Formular-Body erwartet")
+            raise HTTPException(status_code=400, detail="multipart form body expected")
         up = form.get("file")
         if up is None or not hasattr(up, "read"):
-            raise HTTPException(status_code=400, detail="file fehlt")
+            raise HTTPException(status_code=400, detail="file is missing")
         raw = await up.read()
         mime = str(getattr(up, "content_type", "") or "").split(";")[0].lower()
         suffix = _AUDIO_EXT.get(mime, ".webm")
     if not raw:
         raise HTTPException(status_code=400, detail="Audio ist leer")
     if len(raw) > 30 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Audio ist zu groß")
+        raise HTTPException(status_code=413, detail="audio is too large")
     media = _sdk_media()
     if media is None:
-        return {"ok": False, "error": "STT nicht verfügbar: Media-Service fehlt"}
+        return {"ok": False, "error": "STT unavailable: media service missing"}
     fd, path = tempfile.mkstemp(prefix="mya-stt-", suffix=suffix)
     os.close(fd)
     try:
@@ -568,7 +568,7 @@ async def stt(request: Request) -> dict:
         err = str(exc)
         if "empty transcript" in err.lower() or "no speech" in err.lower():
             return {"ok": True, "transcript": ""}
-        return {"ok": False, "error": f"STT nicht verfügbar: {err}"}
+        return {"ok": False, "error": f"STT unavailable: {err}"}
     finally:
         try:
             os.unlink(path)
@@ -587,24 +587,24 @@ async def tts(payload: dict = Body(...)) -> dict:
     """Synthesize one reply through the SDK media service (Hermes' configured TTS)."""
     text = str((payload or {}).get("text") or "").strip()
     if not text:
-        raise HTTPException(status_code=400, detail="text fehlt")
+        raise HTTPException(status_code=400, detail="text is missing")
     if len(text) > 4000:
         text = text[:4000]
     media = _sdk_media()
     if media is None:
-        return {"ok": False, "error": "TTS nicht verfügbar: Media-Service fehlt"}
+        return {"ok": False, "error": "TTS unavailable: media service missing"}
     try:
         audio = await asyncio.to_thread(media.synthesize, text)
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": f"TTS nicht verfügbar: {exc}"}
+        return {"ok": False, "error": f"TTS unavailable: {exc}"}
     paths = [str(x) for x in (getattr(audio, "paths", ()) or ()) if x]
     if not paths:
-        return {"ok": False, "error": "TTS-Audiodatei fehlt"}
+        return {"ok": False, "error": "TTS audio file missing"}
     fp = paths[0]
     try:
         data = Path(fp).read_bytes()
     except OSError as exc:
-        return {"ok": False, "error": f"TTS-Audiodatei nicht lesbar: {exc}"}
+        return {"ok": False, "error": f"TTS audio file unreadable: {exc}"}
     finally:
         # every file the SDK provider wrote (main + parts) is temp only
         for produced in paths:
@@ -642,12 +642,12 @@ async def tts_stream(payload: dict = Body(...)):
 
     text = str((payload or {}).get("text") or "").strip()
     if not text:
-        raise HTTPException(status_code=400, detail="text fehlt")
+        raise HTTPException(status_code=400, detail="text is missing")
     if len(text) > 4000:
         text = text[:4000]
     media = _sdk_media()
     if media is None:
-        return {"ok": False, "streaming": False, "error": "SDK-Services nicht verfügbar"}
+        return {"ok": False, "streaming": False, "error": "SDK services unavailable"}
 
     q: "queue.Queue[tuple[bytes, int] | None]" = queue.Queue(maxsize=512)
     state: dict = {"err": "", "delivered": False}
@@ -678,7 +678,7 @@ async def tts_stream(payload: dict = Body(...)):
         return {
             "ok": False,
             "streaming": False,
-            "error": state["err"] or "Provider unterstützt kein PCM-Streaming",
+            "error": state["err"] or "provider does not support PCM streaming",
         }
 
     from fastapi.responses import StreamingResponse

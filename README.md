@@ -67,7 +67,7 @@ hermes plugins validate . --require-sdk
 python3 assets/rig/validate_avatar.py assets/room/Herman.glb
 ```
 
-Deploy: install the plugin folder from the Hermes plugins page (Desktop target) or copy it into `~/.hermes/plugins/hermes-nook/`.
+Install: `hermes plugins install hermes-nook` (catalog) and update with `hermes plugins update hermes-nook`. Dev deploy: install the plugin folder from the Hermes plugins page (Desktop target) or copy it into `~/.hermes/plugins/hermes-nook/`.
 
 ## Speech providers — data & cost
 
