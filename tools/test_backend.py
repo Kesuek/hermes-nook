@@ -68,5 +68,35 @@ class ProfileLookupTest(unittest.TestCase):
             self.assertEqual(settings.get("avatar"), "hermine")
 
 
+class SettingsWriteTest(unittest.TestCase):
+    def setUp(self):
+        self._orig = sys.modules.get("hermes_constants")
+        self._tmp = tempfile.TemporaryDirectory()
+        mod = types.ModuleType("hermes_constants")
+        mod.get_hermes_home = lambda: self._tmp.name
+        sys.modules["hermes_constants"] = mod
+
+    def tearDown(self):
+        self._tmp.cleanup()
+        if self._orig is not None:
+            sys.modules["hermes_constants"] = self._orig
+        else:
+            sys.modules.pop("hermes_constants", None)
+
+    def test_put_settings_cannot_persist_session_or_unknown_keys(self):
+        import asyncio
+
+        res = asyncio.run(
+            pa.put_settings({"session": "pinned", "voice": "felix", "bogus": 1, "avatar": "hermine"})
+        )
+        saved = res["settings"]
+        self.assertEqual(saved.get("avatar"), "hermine")
+        self.assertNotIn("session", saved)
+        self.assertNotIn("voice", saved)
+        self.assertNotIn("bogus", saved)
+        on_disk = pa._settings_path().read_text(encoding="utf-8")
+        self.assertNotIn("pinned", on_disk)
+
+
 if __name__ == "__main__":
     unittest.main()

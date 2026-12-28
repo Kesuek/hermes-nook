@@ -220,6 +220,44 @@ assert(granted.track.stopped === true, 'late mic grant is released after close')
 assert(T.meet.stream === null && T.meet.poll === null, 'late grant does not start capture')
 console.log('close during startup: ok')
 
+/* ---------------- 2b. failed mic open surfaces the error --------------- */
+gum.calls = 0
+gum.mode = 'fail'
+T.$voiceMsg.set('')
+T.startMeeting()
+await waitFor(() => String(T.$voiceMsg.get()).length > 0)
+assert(String(T.$voiceMsg.get()).includes('Mic'), 'failed mic open shows the mic error')
+assert(T.meet.stream === null && T.meet.poll === null, 'failed mic open leaves no capture')
+T.stopMeetingAndClose()
+await sleep(10)
+
+/* ---------------- 2c. late mic grant after mute is released, unmute reopens */
+gum.calls = 0
+gum.mode = 'pending'
+T.startMeeting()
+await waitFor(() => gum.pending !== null)
+const pendMute = gum.pending
+gum.pending = null
+T.setUserMuted(true)
+pendMute(fakeStream())
+await sleep(30)
+assert(T.meet.stream === null && T.meet.poll === null, 'late grant after mute does not start capture')
+assert(T.$mutedUser.get() === true, 'still muted')
+gum.mode = 'resolve'
+const callsBeforeUnmute = gum.calls
+T.setUserMuted(false)
+await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+assert(gum.calls === callsBeforeUnmute + 1, 'unmute after mute opens a fresh capture')
+T.stopMeetingAndClose()
+await sleep(10)
+gum.mode = 'resolve'
+/* unmute after the meeting ended must not reopen the mic */
+const callsAfterEnd = gum.calls
+T.setUserMuted(false)
+await sleep(20)
+assert(gum.calls === callsAfterEnd, 'unmute after meeting end does not open the mic')
+console.log('failed open + mute/unmute edges: ok')
+
 /* ---------------- 3. late STT result after close is discarded ------------ */
 gum.mode = 'resolve'
 let resolveStt = null
@@ -284,6 +322,10 @@ assert(okNoSid === false && submits.length === 0, 'no confirmed session -> no su
 T.stopMeetingAndClose()
 host.state.activeSessionId = origActive
 await sleep(10)
+/* stale bound epoch: result from an older meeting epoch is discarded */
+submits.length = 0
+const okStale = await T.submitUserText('stale', 'sess-1', T.meet.epoch - 1)
+assert(okStale === false && submits.length === 0, 'stale meeting epoch submit is discarded')
 console.log('session binding + rejection: ok')
 
 /* ---------------- 5. spoken replies bound to meeting + session ----------- */
@@ -305,8 +347,18 @@ T.stopMeetingAndClose()
 await sleep(20)
 console.log('spoken reply binding: ok')
 
-/* ---------------- 6. dispose cleans everything up ------------------------ */
+/* ---------------- 6. dispose while a mic grant is pending ---------------- */
+gum.calls = 0
+gum.mode = 'pending'
+T.startMeeting()
+await waitFor(() => gum.pending !== null)
+const pendDispose = gum.pending
+gum.pending = null
 for (const d of disposers) d()
+const grantedDispose = fakeStream()
+pendDispose(grantedDispose)
+await sleep(30)
+assert(grantedDispose.track.stopped === true, 'dispose releases a late mic grant')
 await sleep(10)
 assert(T.$meeting.get() === false && T.meet.stream === null, 'dispose ends meeting and releases capture')
 console.log('dispose: ok')

@@ -52,9 +52,12 @@ hermes-nook/
 ## Development
 
 ```bash
-# JS syntax + plugin smoke
+# JS syntax + plugin smoke (meeting lifetime, mute, session binding)
 ~/.hermes/hermes-agent/ui-tui/node_modules/.bin/esbuild desktop/plugin.js --loader:.js=jsx --jsx=automatic --outfile=/dev/null
 node tools/smoke.mjs
+
+# backend checks (profile lookup fails closed, legacy settings dropped)
+python3 tools/test_backend.py
 
 # manifest + SDK validation
 hermes plugins manifest . --check

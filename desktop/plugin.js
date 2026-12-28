@@ -531,13 +531,13 @@ async function submitUserText(text, boundSid, boundEpoch) {
   if (!t) return false
   const ep = boundEpoch == null ? meet.epoch : boundEpoch
   const sid = String((boundSid == null ? liveSessionId() : boundSid) || '').trim()
-  if ($meeting.get() && ep !== meet.epoch) return false // stale meeting
+  if (ep !== meet.epoch) return false // stale meeting epoch (closed/restarted)
   if (!sid) {
     $voiceMsg.set(tr('errNoSession'))
     return false
   }
   const ok = await safeSubmit(sid, t)
-  if ($meeting.get() && ep !== meet.epoch) return false // late result after close/restart
+  if (ep !== meet.epoch) return false // late result after close/restart
   if (!ok) {
     $voiceMsg.set(tr('submitFailed'))
     sendEmote('sad')
@@ -837,6 +837,10 @@ function setUserMuted(next) {
 /* End the live meeting safely (mic, speech, state) — used by Stop, workspace
    tab close and plugin disposal. */
 function endMeeting() {
+  if (greetTimer) {
+    clearTimeout(greetTimer)
+    greetTimer = null
+  }
   $meeting.set(false)
   stopMeetingAudio()
 }
@@ -1007,6 +1011,7 @@ function MeetChip() {
 /* ------------------------------------------------------------------ */
 
 let workspaceDisposer = null
+let greetTimer = null
 
 function closeNookWorkspace() {
   if (!workspaceDisposer) return false
@@ -1026,7 +1031,9 @@ function startMeeting() {
   touchActivity()
   void startMeetingAudio()
   /* kurze Begrüßung, sobald die Szene steht */
-  setTimeout(() => {
+  if (greetTimer) clearTimeout(greetTimer)
+  greetTimer = setTimeout(() => {
+    greetTimer = null
     if (!$meeting.get()) return
     postScene({ t: 'cmd', name: 'wave' })
     sendEmote('smile')
@@ -1057,7 +1064,7 @@ function openNookWorkspace() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Einstellungen: Session, Avatar, Stimme, Raum                        */
+/* Einstellungen: Avatar, Raum                                          */
 /* ------------------------------------------------------------------ */
 
 function SettingsPanel() {
@@ -2347,8 +2354,6 @@ export default {
         phasePrefix: 'Phase: ',
         meetingOff: ' · meeting off',
         floorPlan: 'Floor plan',
-        closeWindow: 'Close window',
-        closeWindowBtn: '✕ Window',
         startMeetingBtn: '▶ Start meeting',
         stopMeetingBtn: '■ Stop',
         micOnBtn: '🎤 Mic on',
@@ -2426,8 +2431,6 @@ export default {
         phasePrefix: 'Phase: ',
         meetingOff: ' · Meeting aus',
         floorPlan: 'Grundriss',
-        closeWindow: 'Fenster schließen',
-        closeWindowBtn: '✕ Fenster',
         startMeetingBtn: '▶ Meeting starten',
         stopMeetingBtn: '■ Beenden',
         micOnBtn: '🎤 Mic an',

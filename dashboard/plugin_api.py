@@ -32,7 +32,6 @@ DEFAULTS: dict = {
     "room": "Living Room",  # name of the active saved room (key into "rooms")
     "rooms": None,  # dict name -> layout items; None = seeded from the legacy "layout"
     "avatar": "herman",
-    "session": "",  # "" = active session; else pinned session id
     "stt": {"language": "de", "enabled": True},
     "tts": {"enabled": True, "muted": False},
     "layout": None,  # list of {key, x, z, yaw} of the active room; None = DEFAULT_LAYOUT
@@ -161,6 +160,9 @@ async def put_settings(payload: dict = Body(...)) -> dict:
         else:
             body["layout"] = cleaned
     body.pop("voice", None)  # the TTS voice belongs to the Hermes Desktop config, not the room
+    body.pop("session", None)  # the meeting follows the active session, never a pinned one
+    allowed = ("avatar", "living_idle_seconds", "layout", "stt", "tts")
+    body = {k: v for k, v in body.items() if k in allowed}
     current.update(body)
     rooms = dict(current.get("rooms") or {})
     if "layout" in body and current.get("room") in rooms:
