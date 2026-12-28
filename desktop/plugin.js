@@ -115,13 +115,20 @@ function matchSession(ev) {
     if (meet.session) return !!sid && sid === meet.session
     /* Meeting started while the desktop chat was still a fresh draft (no
        session id yet). Bind lazily to the first event of THAT chat: either the
-       session the desktop now reports as focused/active, or the session that
-       came up right after our own submit into the fresh-draft composer. */
+       session the desktop now reports as focused/active, or — only while no
+       session is reported at all — the session that came up right after our
+       own submit into the fresh-draft composer (short-lived, 20 s). */
     if (!sid) return false
     const live = watchedSessionId()
-    if (sid === live || meet.pendingNew) {
+    if (meet.pendingNew && Date.now() - (meet.pendingNewAt || 0) > 20000) {
+      meet.pendingNew = false
+      meet.pendingNewAt = 0
+    }
+    const freshSubmit = meet.pendingNew && !live
+    if (sid === live || freshSubmit) {
       meet.session = sid
       meet.pendingNew = false
+      meet.pendingNewAt = 0
       return true
     }
     return false
@@ -335,6 +342,7 @@ const meet = {
   session: '',
   micGen: 0,
   pendingNew: false,
+  pendingNewAt: 0,
   stopAudioResolve: null
 }
 let ttsUrl = ''
@@ -569,9 +577,9 @@ async function submitUserText(text, boundSid, boundEpoch) {
     $voiceMsg.set(tr('errNoSession'))
     return false
   }
-  if (viaNew) meet.pendingNew = true
+  if (viaNew) { meet.pendingNew = true; meet.pendingNewAt = Date.now() }
   const ok = await safeSubmit(sid, t)
-  if (!ok && viaNew) meet.pendingNew = false
+  if (!ok && viaNew) { meet.pendingNew = false; meet.pendingNewAt = 0 }
   if (ep !== meet.epoch) return false // late result after close/restart
   if (!ok) {
     $voiceMsg.set(tr('submitFailed'))
@@ -903,6 +911,7 @@ async function startMeetingAudio() {
   meet.busy = false
   meet.session = watchedSessionId()
   meet.pendingNew = false
+  meet.pendingNewAt = 0
   $voiceMsg.set('')
   if (!$mutedUser.get()) await startMic()
 }
@@ -911,6 +920,7 @@ function stopMeetingAudio() {
   meet.epoch += 1
   meet.session = ''
   meet.pendingNew = false
+  meet.pendingNewAt = 0
   meet.busy = false
   stopMic()
   stopSpeech()

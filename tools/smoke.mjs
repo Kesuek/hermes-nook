@@ -509,6 +509,13 @@ console.log('chat/draft bound to meeting lifetime: ok')
   const okNew = await T.submitUserText('erste nachricht')
   assert(okNew === true && lastSubmit && lastSubmit.sid === 'new', 'fresh draft submits to the composer address new')
   assert(T.meet.pendingNew === true, 'meeting waits for the fresh session id')
+  /* while the desktop reports another focused/active session, the pending new-draft
+     flag must not adopt a foreign event */
+  host.state.activeSessionId = { get: () => 'sess-other' }
+  host.__emit('message.start', { session_id: 'sess-foreign', payload: {} })
+  await sleep(20)
+  assert(T.meet.session === '' && !T.$chat.get().some((m) => m.who === 'agent'), 'pendingNew never adopts while another session is live/reported')
+  host.state.activeSessionId = { get: () => null }
   host.__emit('message.start', { session_id: 'sess-new', payload: {} })
   assert(T.meet.session === 'sess-new' && T.meet.pendingNew === false, 'first turn of the new session binds the meeting')
   host.__emit('message.delta', { session_id: 'sess-new', payload: { text: 'antwort' } })
@@ -538,6 +545,20 @@ console.log('chat/draft bound to meeting lifetime: ok')
   host.state.activeSessionId = { get: () => 'sess-live' }
   host.__emit('message.start', { session_id: 'sess-live', payload: {} })
   assert(T.meet.session === 'sess-live', 'first event of the now-focused session binds the meeting')
+  T.stopMeetingAndClose()
+  /* expired pendingNew (submit was too long ago) must not adopt anything */
+  host.state.activeSessionId = { get: () => null }
+  T.startMeeting()
+  await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+  await T.submitUserText('late turn')
+  assert(T.meet.pendingNew === true, 'pendingNew armed for the late turn')
+  T.meet.pendingNewAt = Date.now() - 60000
+  host.__emit('message.start', { session_id: 'sess-expired', payload: {} })
+  await sleep(20)
+  assert(T.meet.session === '' && T.meet.pendingNew === false, 'expired pendingNew does not adopt a late session event')
+  await T.submitUserText('fresh turn')
+  host.__emit('message.start', { session_id: 'sess-fresh2', payload: {} })
+  assert(T.meet.session === 'sess-fresh2', 'a fresh submit after expiry binds normally')
   T.stopMeetingAndClose()
   host.state.activeSessionId = origActive2
   host.composer.submit = (sid, text) => { submits.push({ sid, text }); return true }
