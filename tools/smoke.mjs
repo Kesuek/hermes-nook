@@ -343,17 +343,35 @@ await sleep(50)
 restHook = null
 assert(submits.length === 1 && submits[0].sid === 'sess-1' && submits[0].text === 'bound hello', 'transcript goes to the original meeting session')
 assert(T.$chat.get().filter((m) => m.who === 'user' && m.text === 'bound hello').length === 1, 'confirmed transcript pushed once')
-/* rejected composer: no RPC fallback, no chat push, error surfaced */
+/* unmounted composer (Nook tab in front): composer answers false, the same
+   CONFIRMED session id is submitted over the gateway RPC; a hard failure
+   there is final, adds no chat entry and surfaces the error */
 submits.length = 0
 rpcCalls.length = 0
 host.composer.submit = () => false
+const goodRequest = host.request
+host.request = (method, args) => Promise.reject(new Error('rpc refused'))
 T.$chat.set([])
 T.$voiceMsg.set('')
 const okRejected = await T.submitUserText('please fail', 'sess-1', T.meet.epoch)
-assert(okRejected === false, 'rejected submit returns false')
-assert(rpcCalls.length === 0, 'rejected composer submission is not retried via RPC')
+assert(okRejected === false, 'failed submit returns false')
+assert(rpcCalls.length === 0 && goodRequest !== null, 'sanity')
 assert(T.$chat.get().length === 0, 'rejected message not added to chat')
 assert(String(T.$voiceMsg.get()).length > 0, 'rejection surfaced to the user')
+/* RPC fallback always addresses the confirmed session id, never null/other */
+let rpcArgs = null
+host.request = (method, args) => { rpcArgs = { method, args }; return Promise.resolve({}) }
+T.$chat.set([])
+const okViaRpc = await T.submitUserText('via rpc', 'sess-1', T.meet.epoch)
+assert(okViaRpc === true && rpcArgs && rpcArgs.method === 'prompt.submit' && rpcArgs.args.session_id === 'sess-1' && rpcArgs.args.text === 'via rpc', 'composer-unmounted submit falls back to prompt.submit with the confirmed session id')
+assert(T.$chat.get().some((m) => m.text === 'via rpc'), 'confirmed RPC submit lands in the chat')
+/* draft address new: composer false -> fail closed, never an RPC without session */
+let rpcNew = 0
+host.request = (method, args) => { rpcNew += 1; return Promise.resolve({}) }
+host.composer.submit = () => false
+const okNewFalse = await T.safeSubmit('new', 'draft only')
+assert(okNewFalse === false && rpcNew === 0, 'new draft address never falls back to RPC without a session id')
+host.request = goodRequest
 host.composer.submit = (sid, text) => { submits.push({ sid, text }); return true }
 T.stopMeetingAndClose()
 /* outside a meeting with no session: fail closed (no submit, no draft target) */

@@ -533,18 +533,24 @@ function micTick() {
 function safeSubmit(sid, text) {
   const target = String(sid || '').trim()
   if (!target) return Promise.resolve(false) // fail closed: no confirmed recipient
+  const viaRpc = () =>
+    target === 'new'
+      ? Promise.resolve(false) // a draft has no session id to address — only the composer surface can claim it
+      : host.request('prompt.submit', { session_id: target, text }).then(() => true).catch(() => false)
   if (host.composer && typeof host.composer.submit === 'function') {
     try {
       const res = host.composer.submit(target, text)
       const done = res && typeof res.then === 'function' ? res : Promise.resolve(res)
-      /* A rejected submission is final — never retry it to some other target. */
-      return done.then((ok) => !!ok).catch(() => false)
+      /* The composer claims the submit only while its surface is mounted. With
+         the Nook workspace tab in front it legitimately answers false; then
+         submit the SAME confirmed session id over the gateway RPC the app
+         itself uses — never to an unconfirmed/other recipient. */
+      return done.then((ok) => (ok ? true : viaRpc())).catch(() => false)
     } catch {
       return Promise.resolve(false)
     }
   }
-  if (target === 'new') return Promise.resolve(false) // draft address only exists on the composer surface
-  return host.request('prompt.submit', { session_id: target, text }).then(() => true).catch(() => false)
+  return viaRpc()
 }
 
 async function submitUserText(text, boundSid, boundEpoch) {
