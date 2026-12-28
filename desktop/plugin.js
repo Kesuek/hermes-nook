@@ -95,7 +95,11 @@ const $avatarKey = atom(0)
 let pluginCtx = null
 
 function watchedSessionId() {
-  return host.state.activeSessionId ? host.state.activeSessionId.get() || '' : ''
+  /* Desktop: focusedSessionId follows the interacted chat tile; activeSessionId
+     is the primary runtime id (both null on a fresh draft). */
+  const st = host.state || {}
+  const val = (a) => (a && typeof a.get === 'function' ? a.get() || '' : '')
+  return String(val(st.focusedSessionId) || val(st.activeSessionId) || '')
 }
 
 /* Session the meeting is bound to (captured at meeting start, never re-read):
@@ -106,12 +110,23 @@ function liveSessionId() {
 }
 
 function matchSession(ev) {
-  const want = liveSessionId()
   const sid = String((ev && (ev.session_id || ev.sessionId)) || '')
   if ($meeting.get()) {
-    /* A live meeting only accepts events with the confirmed bound session id. */
-    return !!want && !!sid && sid === want
+    if (meet.session) return !!sid && sid === meet.session
+    /* Meeting started while the desktop chat was still a fresh draft (no
+       session id yet). Bind lazily to the first event of THAT chat: either the
+       session the desktop now reports as focused/active, or the session that
+       came up right after our own submit into the fresh-draft composer. */
+    if (!sid) return false
+    const live = watchedSessionId()
+    if (sid === live || meet.pendingNew) {
+      meet.session = sid
+      meet.pendingNew = false
+      return true
+    }
+    return false
   }
+  const want = watchedSessionId()
   if (!want) return true
   return !sid || sid === want
 }
@@ -319,6 +334,7 @@ const meet = {
   epoch: 0,
   session: '',
   micGen: 0,
+  pendingNew: false,
   stopAudioResolve: null
 }
 let ttsUrl = ''
@@ -527,6 +543,7 @@ function safeSubmit(sid, text) {
       return Promise.resolve(false)
     }
   }
+  if (target === 'new') return Promise.resolve(false) // draft address only exists on the composer surface
   return host.request('prompt.submit', { session_id: target, text }).then(() => true).catch(() => false)
 }
 
@@ -534,13 +551,21 @@ async function submitUserText(text, boundSid, boundEpoch) {
   const t = String(text || '').trim()
   if (!t) return false
   const ep = boundEpoch == null ? meet.epoch : boundEpoch
-  const sid = String((boundSid == null ? liveSessionId() : boundSid) || '').trim()
+  let sid = String((boundSid == null ? liveSessionId() : boundSid) || '').trim()
   if (ep !== meet.epoch) return false // stale meeting epoch (closed/restarted)
+  /* Fresh draft: no session id exists yet. Address the fresh-draft composer
+     ('new', which the SDK resolves to the mounted primary draft and fails
+     closed when none is showing); the first message.start of that turn then
+     binds the meeting to the newly created session. */
+  const viaNew = !sid && $meeting.get()
+  if (viaNew) sid = 'new'
   if (!sid) {
     $voiceMsg.set(tr('errNoSession'))
     return false
   }
+  if (viaNew) meet.pendingNew = true
   const ok = await safeSubmit(sid, t)
+  if (!ok && viaNew) meet.pendingNew = false
   if (ep !== meet.epoch) return false // late result after close/restart
   if (!ok) {
     $voiceMsg.set(tr('submitFailed'))
@@ -565,9 +590,9 @@ async function finishUtterance(pcm) {
   for (const c of pcm || []) n += c.length
   const seconds = n / (meet.sampleRate || 48000)
   if (!n || seconds < 0.25 || meet.busy) return
-  if (!$meeting.get() || !meet.session) return // no live meeting/session
+  if (!$meeting.get()) return // no live meeting
   const ep = meet.epoch
-  const sid = meet.session
+  const sid = meet.session || null
   const blob = encodeWav(pcm || [], meet.sampleRate || 48000)
   meet.busy = true
   try {
@@ -637,7 +662,8 @@ function stopSpeech() {
 /* ---- Sprach-Aufbereitung für TTS: natürliche Aussprache -------------------
    Keine Abkürzungen (z. B. → "zum Beispiel"), keine Symbole/Pfade/Identifier,
    weniger Fachjargon (TTS → Sprachausgabe, STT → Spracheingabe …). */
-const SPEECH_RULES = [
+/* Language-agnostic cleanup: code, links, markdown scaffolding, paths, emoji. */
+const SPEECH_GENERIC = [
   [/```[\s\S]*?```/g, ' '], // Code-Blöcke
   [/`([^`]*)`/g, (m, code) => ' ' + code.replace(/[_\-./]+/g, ' ') + ' '],
   [/!\[([^\]]*)\]\([^)]*\)/g, ' '], // Bilder weg
@@ -647,6 +673,15 @@ const SPEECH_RULES = [
   [/^#{1,6}\s*/gm, ' '],
   [/\|/g, ', '],
   [/[*_~>#]/g, ' '],
+  [/[_]+/g, ' '],
+  [/[A-Za-z0-9]\.py\b/g, (m) => m.replace(/\.py$/, '')], // Dateinamen ohne Endung
+  [/[\/\\]/g, ' '],
+  [/[\p{Extended_Pictographic}]/gu, ' '] // Emojis
+]
+
+/* German speech substitutions — applied ONLY to German replies (a German
+   abbreviation like "z.B." or "bzw." must not rewrite English text). */
+const SPEECH_DE = [
   [/\bz\.\s?B\.?\b/gi, 'zum Beispiel'],
   [/\bzB\b/g, 'zum Beispiel'],
   [/\bu\.\s?a\.?\b/gi, 'unter anderem'],
@@ -683,20 +718,49 @@ const SPEECH_RULES = [
   [/%/g, ' Prozent '],
   [/€/g, ' Euro '],
   [/§/g, ' Paragraph '],
-  [/\bbzw\b/g, 'beziehungsweise'],
   [/\bvs\.?\b/gi, 'versus'],
-  [/\bvs\.\s?/gi, 'versus '],
   [/=/, ' gleich '],
-  [/\+/, ' plus '],
-  [/[_]+/g, ' '],
-  [/[A-Za-z0-9]\.py\b/g, (m) => m.replace(/\.py$/, '')], // Dateinamen ohne Endung
-  [/[\/\\]/g, ' '],
-  [/[\p{Extended_Pictographic}]/gu, ' '] // Emojis
+  [/\+/, ' plus ']
 ]
+
+/* English replies: only language-neutral symbol rewrites, no German words. */
+const SPEECH_EN = [
+  [/→/g, ', '],
+  [/&/g, ' and '],
+  [/%/g, ' percent '],
+  [/€/g, ' euro '],
+  [/§/g, ' section '],
+  [/=/, ' equals '],
+  [/\+/, ' plus '],
+  [/\betc\.?\b/gi, 'et cetera']
+]
+
+/* Small, dependency-free language guess: umlauts/ß or a share of common
+   German function words. Good enough to pick the TTS substitution table. */
+const DE_WORDS = new Set([
+  'der', 'die', 'das', 'den', 'dem', 'des', 'und', 'oder', 'aber', 'ist', 'sind', 'war', 'nicht',
+  'kein', 'keine', 'ich', 'du', 'er', 'sie', 'es', 'wir', 'ihr', 'mit', 'für', 'auf', 'ein',
+  'eine', 'einen', 'einem', 'im', 'am', 'zum', 'zur', 'von', 'zu', 'bei', 'nach', 'über', 'unter',
+  'vor', 'aus', 'durch', 'gegen', 'ohne', 'um', 'als', 'wenn', 'dann', 'dass', 'wie', 'noch',
+  'schon', 'sehr', 'kann', 'wird', 'werden', 'hat', 'haben', 'sich', 'auch', 'nur', 'mehr',
+  'mal', 'bitte', 'danke', 'hallo', 'ja', 'nein', 'hier', 'da', 'jetzt', 'schon'
+])
+
+function isGermanText(text) {
+  const t = String(text || '')
+  if (/[äöüßÄÖÜ]/.test(t)) return true
+  const words = t.toLowerCase().match(/[a-z]+/g) || []
+  if (words.length < 2) return false
+  let hits = 0
+  for (const w of words) if (DE_WORDS.has(w)) hits += 1
+  return hits >= 2 && hits / words.length >= 0.12
+}
 
 function cleanForSpeech(text) {
   let t = String(text || '')
-  for (const [re, rep] of SPEECH_RULES) t = t.replace(re, rep)
+  const lang = isGermanText(t) ? SPEECH_DE : SPEECH_EN
+  for (const [re, rep] of SPEECH_GENERIC) t = t.replace(re, rep)
+  for (const [re, rep] of lang) t = t.replace(re, rep)
   /* Satzzeichen normalisieren: doppelte Kommas, Klammern → Kommapausen */
   t = t.replace(/[()\[\]{}]/g, ', ')
   t = t.replace(/\s*,\s*,+/g, ', ')
@@ -832,6 +896,7 @@ async function startMeetingAudio() {
   meet.epoch += 1
   meet.busy = false
   meet.session = watchedSessionId()
+  meet.pendingNew = false
   $voiceMsg.set('')
   if (!$mutedUser.get()) await startMic()
 }
@@ -839,6 +904,7 @@ async function startMeetingAudio() {
 function stopMeetingAudio() {
   meet.epoch += 1
   meet.session = ''
+  meet.pendingNew = false
   meet.busy = false
   stopMic()
   stopSpeech()

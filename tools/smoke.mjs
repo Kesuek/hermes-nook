@@ -355,10 +355,11 @@ assert(rpcCalls.length === 0, 'rejected composer submission is not retried via R
 assert(T.$chat.get().length === 0, 'rejected message not added to chat')
 assert(String(T.$voiceMsg.get()).length > 0, 'rejection surfaced to the user')
 host.composer.submit = (sid, text) => { submits.push({ sid, text }); return true }
-/* no confirmed session: fail closed */
-const okNoSid = await T.submitUserText('no session', '')
-assert(okNoSid === false && submits.length === 0, 'no confirmed session -> no submit')
 T.stopMeetingAndClose()
+/* outside a meeting with no session: fail closed (no submit, no draft target) */
+const submitsBeforeNoSid = submits.length
+const okNoSid = await T.submitUserText('no session', '')
+assert(okNoSid === false && submits.length === submitsBeforeNoSid, 'no session outside a meeting -> no submit')
 host.state.activeSessionId = origActive
 await sleep(10)
 /* stale bound epoch: result from an older meeting epoch is discarded */
@@ -471,6 +472,75 @@ assert(ttsPaths.length === ttsBeforeOrdinary, 'replies from closed meeting A are
 T.stopMeetingAndClose()
 await sleep(10)
 console.log('chat/draft bound to meeting lifetime: ok')
+
+/* ---------------- 5d. fresh draft: meeting binds to the session lazily ---- */
+{
+  const origActive2 = host.state.activeSessionId
+  host.state.activeSessionId = { get: () => null } // fresh draft: no runtime id yet
+  let lastSubmit = null
+  host.composer.submit = (sid, text) => { lastSubmit = { sid, text }; submits.push({ sid, text }); return true }
+  T.$chat.set([])
+  T.startMeeting()
+  await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+  assert(T.meet.session === '', 'fresh draft: meeting starts without a bound session id')
+  host.__emit('message.start', { session_id: 'req-foreign', payload: {} })
+  host.__emit('message.complete', { session_id: 'req-foreign', payload: { text: 'fremd' } })
+  await sleep(40)
+  assert(T.$chat.get().length === 0 && T.meet.session === '', 'unrelated session events do not bind or leak into a fresh-draft meeting')
+  /* typed/voice message goes to the fresh-draft composer address 'new' */
+  const okNew = await T.submitUserText('erste nachricht')
+  assert(okNew === true && lastSubmit && lastSubmit.sid === 'new', 'fresh draft submits to the composer address new')
+  assert(T.meet.pendingNew === true, 'meeting waits for the fresh session id')
+  host.__emit('message.start', { session_id: 'sess-new', payload: {} })
+  assert(T.meet.session === 'sess-new' && T.meet.pendingNew === false, 'first turn of the new session binds the meeting')
+  host.__emit('message.delta', { session_id: 'sess-new', payload: { text: 'antwort' } })
+  host.__emit('message.complete', { session_id: 'sess-new', payload: { text: 'antwort fertig' } })
+  await sleep(60)
+  assert(T.$chat.get().some((m) => m.who === 'agent' && String(m.text).includes('antwort')), 'new session turn shows in the chat')
+  /* voice path on a fresh draft also targets new */
+  T.stopMeetingAndClose()
+  await sleep(10)
+  host.composer.submit = (sid, txt) => { lastSubmit = { sid, txt }; submits.push({ sid: 'x', text: txt }); return true }
+  T.startMeeting()
+  await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+  restHook = (path) => (path === '/stt' ? { ok: true, transcript: 'per sprache' } : undefined)
+  await T.finishUtterance(pcm)
+  await sleep(30)
+  restHook = null
+  assert(T.meet.session === '', 'still unbound until the new session emits')
+  assert(lastSubmit && lastSubmit.sid === 'new' && lastSubmit.txt === 'per sprache', 'voice on fresh draft submits to new')
+  host.__emit('message.start', { session_id: 'sess-voice', payload: {} })
+  assert(T.meet.session === 'sess-voice', 'voice-created session binds the meeting')
+  /* live active-session variant: desktop reports a runtime id on the first event */
+  T.stopMeetingAndClose()
+  await sleep(10)
+  host.state.activeSessionId = { get: () => null }
+  T.startMeeting()
+  await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+  host.state.activeSessionId = { get: () => 'sess-live' }
+  host.__emit('message.start', { session_id: 'sess-live', payload: {} })
+  assert(T.meet.session === 'sess-live', 'first event of the now-focused session binds the meeting')
+  T.stopMeetingAndClose()
+  host.state.activeSessionId = origActive2
+  host.composer.submit = (sid, text) => { submits.push({ sid, text }); return true }
+  await sleep(10)
+  console.log('fresh-draft lazy session binding: ok')
+}
+
+/* ---------------- 5e. German speech substitutions only for German -------- */
+{
+  const de = T.cleanForSpeech('Das ist z.B. gut und u.a. nötig, bzw. ca. 5% mehr.')
+  assert(de.includes('zum Beispiel') && de.includes('unter anderem') && de.includes('beziehungsweise'), 'German reply gets German speech substitutions')
+  assert(de.includes('Prozent'), 'German reply spells % as Prozent')
+  const en = T.cleanForSpeech('This is e.g. fine; the API uses TTS over 3D JSON and costs 5% more >= 2 items.')
+  assert(!en.includes('Sprachausgabe') && !en.includes('Schnittstelle') && !en.includes('dreidimensional') && !en.includes('Prozent'), 'English reply keeps English words (no German substitutions)')
+  assert(en.includes('percent'), 'English reply spells % as percent')
+  const enEtc = T.cleanForSpeech('Use the API, JSON, etc. and compare vs. the old one.')
+  assert(enEtc.includes('et cetera') && !enEtc.includes('und so weiter'), 'English etc. becomes et cetera')
+  const de2 = T.cleanForSpeech('Die TTS läuft über die API.')
+  assert(de2.includes('Sprachausgabe') && de2.includes('Schnittstelle'), 'German acronym expansion only for German')
+  console.log('German-only speech substitutions: ok')
+}
 
 /* ---------------- 6. dispose while a mic grant is pending ---------------- */
 gum.calls = 0
