@@ -81,12 +81,10 @@ const $edit = atom(false) // Grundriss-Editor sichtbar
 const $sel = atom(-1) // selected layout index
 const $layoutMsg = atom('')
 const $voiceMsg = atom('') // Mic/STT/TTS-Statusmeldung
-const $meetSession = atom('') // session id watched by the running meeting ('' = active follows)
 const $settings = atom({}) // backend settings (session pin, tts/stt flags, room layout, avatar)
 const $settingsOpen = atom(false) // Einstellungen-Panel im Pane
 const $sceneInfo = atom({ station: '', walking: false, phase: '', loop: '', loopDur: 0 }) // letzte scene.state-Meldung
 const $settingsMsg = atom('')
-const $fSession = atom('')
 const $fAvatar = atom('herman')
 /* Filled from /bootstrap: avatars = every avatar GLB on disk (assets/room skinned GLBs + local
    plugin-data/<id>/avatars/*.glb). No hardcoded list — whatever exists shows in the dropdown. */
@@ -96,15 +94,19 @@ const $avatarKey = atom(0)
 let pluginCtx = null
 
 function watchedSessionId() {
-  const pinned = $settings.get().session
-  if (pinned) return String(pinned)
-  if ($meetSession.get()) return $meetSession.get()
   return host.state.activeSessionId ? host.state.activeSessionId.get() || '' : ''
 }
 
+/* Session the meeting is bound to (captured at meeting start, never re-read):
+   late events/transcripts/replies of another or a newer session must not leak in. */
+function liveSessionId() {
+  if ($meeting.get()) return meet.session || ''
+  return watchedSessionId()
+}
+
 function matchSession(ev) {
-  const want = watchedSessionId()
-  if (!want) return true
+  const want = liveSessionId()
+  if (!want) return !$meeting.get() // fail closed: a meeting without a bound session accepts nothing
   const sid = String((ev && (ev.session_id || ev.sessionId)) || '')
   return !sid || sid === want
 }
@@ -309,7 +311,12 @@ const meet = {
   t0: 0,
   quietSince: 0,
   busy: false,
-  audio: null
+  audio: null,
+  /* lifecycle: epoch increments whenever a meeting starts/ends; session is
+     captured at start. micGen invalidates pending getUserMedia grants. */
+  epoch: 0,
+  session: '',
+  micGen: 0
 }
 let ttsUrl = ''
 
@@ -320,6 +327,7 @@ function micConstraints() {
 }
 
 function stopMic() {
+  meet.micGen += 1 // invalidates any in-flight getUserMedia() grant
   if (meet.poll) {
     clearInterval(meet.poll)
     meet.poll = null
@@ -334,6 +342,8 @@ function stopMic() {
   meet.recording = false
   meet.chunks = []
   meet.ring = []
+  meet.analyser = null
+  meet.buf = null
   if (meet.stream) {
     for (const t of meet.stream.getTracks()) t.stop()
     meet.stream = null
@@ -361,31 +371,43 @@ async function startMic() {
     $voiceMsg.set(tr('errNoMic'))
     return
   }
+  const gen = meet.micGen
+  let stream = null
   try {
-    meet.stream = await md.getUserMedia(micConstraints())
+    stream = await md.getUserMedia(micConstraints())
   } catch (e) {
+    if (gen === meet.micGen) $voiceMsg.set(tr('micPrefix') + String(e && e.message ? e.message : e))
+    return
+  }
+  /* Late grant: the meeting was muted, stopped, closed or restarted while the
+     permission prompt was open — release the device immediately. */
+  if (gen !== meet.micGen || $mutedUser.get() || !$meeting.get()) {
+    try {
+      for (const t of stream.getTracks()) t.stop()
+    } catch {}
+    return
+  }
+  meet.stream = stream
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext
+    if (!AC) throw new Error(tr('errNoMic'))
+    meet.actx = new AC()
+    const src = meet.actx.createMediaStreamSource(meet.stream)
+    meet.srcNode = src
+    meet.analyser = meet.actx.createAnalyser()
+    meet.analyser.fftSize = 1024
+    meet.buf = new Float32Array(meet.analyser.fftSize)
+    src.connect(meet.analyser)
+    startContinuousRecorder()
+    meet.poll = setInterval(micTick, 100)
+  } catch (e) {
+    stopMic()
     $voiceMsg.set(tr('micPrefix') + String(e && e.message ? e.message : e))
     return
   }
-  const AC = window.AudioContext || window.webkitAudioContext
-  meet.actx = new AC()
-  const src = meet.actx.createMediaStreamSource(meet.stream)
-  meet.srcNode = src
-  meet.analyser = meet.actx.createAnalyser()
-  meet.analyser.fftSize = 1024
-  meet.buf = new Float32Array(meet.analyser.fftSize)
-  src.connect(meet.analyser)
-  startContinuousRecorder()
-  meet.poll = setInterval(micTick, 100)
   $voiceMsg.set(tr('micOn'))
 }
 
-/* Dauerläufer-Recorder (Chunks alle 200 ms). Er liefert den Vorlauf: beim
-   Sprechbeginn werden die letzten Chunks mitgenommen, damit der Wortanfang
-   („Ha-" in „Hallo") nicht abgeschnitten wird — vorher hörte STT daraus „Blue". */
-/* Rohes PCM (Float32) statt MediaRecorder: die WebM-Chunks hatten keinen
-   Header, ffmpeg/STT scheiterte mit „Invalid data found". Der Ring haelt die
-   letzten 0,6 s als Vorlauf, damit der Wortanfang nicht abgeschnitten wird. */
 function startContinuousRecorder() {
   if (!meet.stream || !meet.actx) return
   try {
@@ -395,6 +417,7 @@ function startContinuousRecorder() {
     proc.onaudioprocess = (ev) => {
       const inp = ev.inputBuffer.getChannelData(0)
       const frame = new Float32Array(inp)
+      if ($mutedUser.get()) return // muted: nothing enters the buffer
       if (meet.recording) meet.chunks.push(frame)
       meet.ring.push(frame)
       while (meet.ring.length > keepFrames) meet.ring.shift()
@@ -458,6 +481,7 @@ function micTick() {
   if (!meet.stream || !meet.analyser) return
   if ($mutedUser.get()) {
     if (meet.recording) abortRec()
+    meet.ring.length = 0
     return
   }
   const r = rms()
@@ -487,28 +511,40 @@ function micTick() {
 }
 
 function safeSubmit(sid, text) {
-  const viaRpc = () =>
-    host
-      .request('prompt.submit', sid ? { session_id: sid, text } : { text })
-      .then(() => true)
-      .catch(() => false)
-  try {
-    const res = host.composer.submit(sid || null, text)
-    const done = res && typeof res.then === 'function' ? res : Promise.resolve(res)
-    /* Composer nicht gemountet (z. B. während der Nook-Tab vorn ist) ->
-       fail-closed false vom App-Composer: direkt über das Gateway einreichen. */
-    return done.then((ok) => (ok ? true : viaRpc()))
-  } catch {
-    return viaRpc()
+  const target = String(sid || '').trim()
+  if (!target) return Promise.resolve(false) // fail closed: no confirmed recipient
+  if (host.composer && typeof host.composer.submit === 'function') {
+    try {
+      const res = host.composer.submit(target, text)
+      const done = res && typeof res.then === 'function' ? res : Promise.resolve(res)
+      /* A rejected submission is final — never retry it to some other target. */
+      return done.then((ok) => !!ok).catch(() => false)
+    } catch {
+      return Promise.resolve(false)
+    }
   }
+  return host.request('prompt.submit', { session_id: target, text }).then(() => true).catch(() => false)
 }
 
-function submitUserText(text) {
+async function submitUserText(text, boundSid, boundEpoch) {
   const t = String(text || '').trim()
-  if (!t) return
-  const sid = watchedSessionId()
-  $chat.set([...$chat.get(), { who: 'user', text: t }])
-  void safeSubmit(sid, t)
+  if (!t) return false
+  const ep = boundEpoch == null ? meet.epoch : boundEpoch
+  const sid = String((boundSid == null ? liveSessionId() : boundSid) || '').trim()
+  if ($meeting.get() && ep !== meet.epoch) return false // stale meeting
+  if (!sid) {
+    $voiceMsg.set(tr('errNoSession'))
+    return false
+  }
+  const ok = await safeSubmit(sid, t)
+  if ($meeting.get() && ep !== meet.epoch) return false // late result after close/restart
+  if (!ok) {
+    $voiceMsg.set(tr('submitFailed'))
+    sendEmote('sad')
+    return false
+  }
+  chatPush({ who: 'user', text: t })
+  return true
 }
 
 function bytesToB64(bytes) {
@@ -525,6 +561,9 @@ async function finishUtterance(pcm) {
   for (const c of pcm || []) n += c.length
   const seconds = n / (meet.sampleRate || 48000)
   if (!n || seconds < 0.25 || meet.busy) return
+  if (!$meeting.get() || !meet.session) return // no live meeting/session
+  const ep = meet.epoch
+  const sid = meet.session
   const blob = encodeWav(pcm || [], meet.sampleRate || 48000)
   meet.busy = true
   try {
@@ -536,20 +575,23 @@ async function finishUtterance(pcm) {
       body: { audio_b64: bytesToB64(bytes), mime: 'audio/wav' },
       timeoutMs: 60000
     })
+    if (ep !== meet.epoch || !$meeting.get()) return // meeting ended/restarted while STT ran
     if (r && r.ok) {
       if (r.transcript) {
         $voiceMsg.set(tr('heard') + r.transcript)
-        submitUserText(r.transcript)
+        void submitUserText(r.transcript, sid, ep)
       }
     } else {
       $voiceMsg.set(tr('sttErr') + ((r && r.error) || tr('unknown')))
       sendEmote('sad')
     }
   } catch (e) {
-    $voiceMsg.set(tr('sttErr') + String(e && e.message ? e.message : e))
-    sendEmote('sad')
+    if (ep === meet.epoch && $meeting.get()) {
+      $voiceMsg.set(tr('sttErr') + String(e && e.message ? e.message : e))
+      sendEmote('sad')
+    }
   } finally {
-    meet.busy = false
+    if (ep === meet.epoch) meet.busy = false
   }
 }
 
@@ -690,6 +732,7 @@ async function synthSentence(text) {
 }
 
 async function playClip(url, epoch) {
+  if (epoch !== speechEpoch) return
   const audio = new Audio(url)
   meet.audio = audio
   speechAudioUrl = url
@@ -711,26 +754,34 @@ async function playClip(url, epoch) {
 async function speak(text) {
   const ttsCfg = ($settings.get() && $settings.get().tts) || {}
   if (ttsCfg.enabled === false) return
-  if ($mutedAgent.get() || !$meeting.get()) return
+  if ($mutedAgent.get() || !$meeting.get() || !meet.session) return
+  const boundSession = meet.session
+  const meetEpoch = meet.epoch
+  const stale = () => meetEpoch !== meet.epoch || !$meeting.get() || meet.session !== boundSession
   const sentences = splitSentences(cleanForSpeech(text))
   if (!sentences.length) return
   stopSpeech()
   const epoch = speechEpoch
+  const errMsg = (e) => {
+    if (epoch === speechEpoch && !stale()) {
+      $voiceMsg.set(tr('ttsErr') + String(e && e.message ? e.message : e))
+      sendEmote('sad')
+    }
+  }
   let pending = synthSentence(sentences[0]).catch((e) => {
-    $voiceMsg.set(tr('ttsErr') + String(e && e.message ? e.message : e))
-    sendEmote('sad')
+    errMsg(e)
     return null
   })
   for (let i = 0; i < sentences.length; i++) {
     const url = await pending
-    if (epoch !== speechEpoch) {
+    if (epoch !== speechEpoch || stale()) {
       if (url) URL.revokeObjectURL(url)
       return
     }
     if (!url) break
     const nextUrl = i + 1 < sentences.length
       ? synthSentence(sentences[i + 1]).catch((e) => {
-          $voiceMsg.set(tr('ttsErr') + String(e && e.message ? e.message : e))
+          errMsg(e)
           return null
         })
       : null
@@ -741,13 +792,13 @@ async function speak(text) {
       URL.revokeObjectURL(url)
     } catch {}
     if (speechAudioUrl === url) speechAudioUrl = ''
-    if (epoch !== speechEpoch) {
+    if (epoch !== speechEpoch || stale()) {
       if (nextUrl) nextUrl.then((u) => u && URL.revokeObjectURL(u))
       return
     }
     pending = nextUrl
   }
-  if (epoch === speechEpoch && $phase.get() === 'speaking') {
+  if (epoch === speechEpoch && !stale() && $phase.get() === 'speaking') {
     $phase.set('idle')
     postScene({ t: 'phase', value: 'idle' })
     touchActivity()
@@ -755,15 +806,44 @@ async function speak(text) {
 }
 
 async function startMeetingAudio() {
-  $meetSession.set(watchedSessionId())
+  meet.epoch += 1
+  meet.busy = false
+  meet.session = watchedSessionId()
   $voiceMsg.set('')
   if (!$mutedUser.get()) await startMic()
 }
 
 function stopMeetingAudio() {
+  meet.epoch += 1
+  meet.session = ''
+  meet.busy = false
   stopMic()
   stopSpeech()
   $voiceMsg.set('')
+}
+
+/* Mute owns the capture: stop the stream and flush the rolling buffer so no
+   muted audio can enter the next transcription; unmute opens a fresh capture. */
+function setUserMuted(next) {
+  $mutedUser.set(!!next)
+  if (next) {
+    stopMic()
+    $voiceMsg.set(tr('micMuted'))
+  } else if ($meeting.get()) {
+    void startMic()
+  }
+}
+
+/* End the live meeting safely (mic, speech, state) — used by Stop, workspace
+   tab close and plugin disposal. */
+function endMeeting() {
+  $meeting.set(false)
+  stopMeetingAudio()
+}
+
+function stopMeetingAndClose() {
+  endMeeting()
+  closeNookWorkspace()
 }
 
 /* ------------------------------------------------------------------ */
@@ -947,6 +1027,7 @@ function startMeeting() {
   void startMeetingAudio()
   /* kurze Begrüßung, sobald die Szene steht */
   setTimeout(() => {
+    if (!$meeting.get()) return
     postScene({ t: 'cmd', name: 'wave' })
     sendEmote('smile')
   }, 2600)
@@ -964,6 +1045,7 @@ function openNookWorkspace() {
         render: () => jsx(AvatarPane, {}),
         onClose: () => {
           workspaceDisposer = null
+          if ($meeting.get()) endMeeting()
         }
       })
     }
@@ -982,14 +1064,12 @@ function SettingsPanel() {
   const t = usePluginI18n(ID)
   const cfg = useValue($settings)
   const msg = useValue($settingsMsg)
-  const fSession = useValue($fSession)
   const fAvatar = useValue($fAvatar)
   const avatars = useValue($avatars)
   const fLiving = useValue($fLiving)
 
   useEffect(() => {
     const c = $settings.get() || {}
-    $fSession.set(String(c.session || ''))
     $fAvatar.set(String(c.avatar || 'herman'))
     $fLiving.set(String(c.living_idle_seconds || 25))
   }, [])
@@ -997,7 +1077,6 @@ function SettingsPanel() {
   const save = () => {
     const prev = $settings.get() || {}
     const body = {
-      session: String($fSession.get() || '').trim(),
       avatar: String($fAvatar.get() || 'herman'),
       living_idle_seconds: Math.max(5, Math.min(3600, Number($fLiving.get()) || 25))
     }
@@ -1032,18 +1111,6 @@ function SettingsPanel() {
             className: 'hn-btn hn-btn-sm',
             onClick: () => $settingsOpen.set(false),
             children: t('backToCamera')
-          })
-        ]
-      }),
-      jsxs('label', {
-        children: [
-          jsx('div', { style: lbl, children: t('sessionLabel') }),
-          jsx('input', {
-            id: 'nook-set-session',
-            style: inp,
-            value: fSession,
-            placeholder: t('sessionPh'),
-            onChange: (e) => $fSession.set(e.target.value)
           })
         ]
       }),
@@ -1685,10 +1752,7 @@ function AvatarPane() {
     const text = String($draft.get() || '').trim()
     if (!text) return
     $draft.set('')
-    const sid = watchedSessionId()
-    safeSubmit(sid, text).then((ok) => {
-      if (ok) $chat.set([...$chat.get(), { who: 'user', text }])
-    })
+    void submitUserText(text)
   }
 
   return jsxs('div', {
@@ -1761,13 +1825,6 @@ function AvatarPane() {
                     children: t('floorPlan')
                   }),
                   jsx('button', {
-                    id: 'nook-window-close',
-                    title: t('closeWindow'),
-                    className: 'hn-btn hn-btn-sm',
-                    onClick: () => closeNookWorkspace(),
-                    children: t('closeWindowBtn')
-                  }),
-                  jsx('button', {
                     id: 'nook-settings-open',
                     className: 'hn-btn hn-btn-sm',
                     onClick: () => $settingsOpen.set(true),
@@ -1777,11 +1834,7 @@ function AvatarPane() {
                     ? jsx('button', {
                         id: 'nook-mute-user',
                         className: 'hn-btn hn-btn-sm',
-                        onClick: () => {
-                          const next = !$mutedUser.get()
-                          $mutedUser.set(next)
-                          if (next) abortRec()
-                        },
+                        onClick: () => setUserMuted(!$mutedUser.get()),
                         children: mutedUser ? t('micOffBtn') : t('micOnBtn')
                       })
                     : jsx('button', {
@@ -1804,11 +1857,7 @@ function AvatarPane() {
                     ? jsx('button', {
                         id: 'nook-meet-stop',
                         className: 'hn-btn hn-btn-sm hn-btn-danger',
-                        onClick: () => {
-                          $meeting.set(false)
-                          stopMeetingAudio()
-                          closeNookWorkspace()
-                        },
+                        onClick: () => stopMeetingAndClose(),
                         children: t('stopMeetingBtn')
                       })
                     : null
@@ -2203,6 +2252,12 @@ function bindEvents(ctx) {
   if (typeof window !== 'undefined') window.addEventListener('message', onMessage)
 
   ctx.onDispose(() => {
+    try {
+      endMeeting()
+      closeNookWorkspace()
+    } catch {
+      /* Plugin wird ohnehin entladen */
+    }
     for (const dsp of disposers) {
       try {
         if (dsp) dsp()
@@ -2236,6 +2291,9 @@ export default {
         errNoMic: 'No microphone access in this client',
         micPrefix: 'Mic: ',
         micOn: 'Mic on',
+        micMuted: 'Mic off (capture stopped)',
+        errNoSession: 'No confirmed session — message not sent',
+        submitFailed: 'Message was rejected — not sent',
         heard: 'heard: ',
         sttErr: 'STT error: ',
         ttsErr: 'TTS error: ',
@@ -2253,8 +2311,6 @@ export default {
         errorPrefix: 'Error: ',
         settings: 'Settings',
         backToCamera: 'Back to camera',
-        sessionLabel: 'Session (empty = active session; otherwise pin a session id)',
-        sessionPh: 'e.g. 20261224_…',
         avatar: 'Avatar',
         hermobotLabel: 'Hermobot (charging dock)',
         livingIdle: 'Living mode after … seconds idle (default 25)',
@@ -2314,6 +2370,9 @@ export default {
         errNoMic: 'Kein Mikrofon-Zugriff in diesem Client',
         micPrefix: 'Mikro: ',
         micOn: 'Mikro an',
+        micMuted: 'Mikro aus (Aufnahme gestoppt)',
+        errNoSession: 'Keine bestätigte Session — nicht gesendet',
+        submitFailed: 'Nachricht wurde abgelehnt — nicht gesendet',
         heard: 'gehört: ',
         sttErr: 'STT-Fehler: ',
         ttsErr: 'TTS-Fehler: ',
@@ -2331,8 +2390,6 @@ export default {
         errorPrefix: 'Fehler: ',
         settings: 'Einstellungen',
         backToCamera: 'Zurück zur Kamera',
-        sessionLabel: 'Session (leer = aktive Session; sonst Session-ID pinnen)',
-        sessionPh: 'z. B. 20261224_…',
         avatar: 'Avatar',
         hermobotLabel: 'Hermobot (Ladestation)',
         livingIdle: 'Living-Mode nach … Sekunden Leerlauf (Standard 25)',
@@ -2436,4 +2493,36 @@ export default {
 }
 
 /* test hook (inert in the app — the loader uses the default export only) */
-export const __test = { $settingsOpen, $settings, $edit, $chat, $phase, $settingsMsg, cleanForSpeech, splitSentences }
+export const __test = {
+  $settingsOpen,
+  $settings,
+  $edit,
+  $chat,
+  $phase,
+  $settingsMsg,
+  $meeting,
+  $mutedUser,
+  $voiceMsg,
+  $avatars,
+  $layout,
+  $modDefs,
+  meet,
+  cleanForSpeech,
+  splitSentences,
+  watchedSessionId,
+  liveSessionId,
+  matchSession,
+  setUserMuted,
+  startMic,
+  stopMic,
+  startMeeting,
+  startMeetingAudio,
+  stopMeetingAudio,
+  endMeeting,
+  stopMeetingAndClose,
+  finishUtterance,
+  submitUserText,
+  safeSubmit,
+  speak,
+  stopSpeech
+}

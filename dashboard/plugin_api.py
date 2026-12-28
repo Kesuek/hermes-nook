@@ -73,12 +73,16 @@ def _clean_layout(raw) -> list | None:
 
 
 def _hermes_home() -> Path:
+    """Profile home of the running host. Fail closed: a profile lookup error
+    must not silently read/write the default profile's data."""
     try:
         from hermes_constants import get_hermes_home
-
-        return Path(get_hermes_home())
-    except Exception:
-        return Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+    except Exception as exc:  # noqa: BLE001 — profile resolution unavailable
+        raise RuntimeError("profile home lookup failed") from exc
+    home = get_hermes_home()
+    if not home:
+        raise RuntimeError("profile home lookup returned no path")
+    return Path(home)
 
 
 def _settings_path() -> Path:
@@ -112,6 +116,7 @@ def _load() -> dict:
     if data:
         merged.update(data)
     merged.pop("voice", None)  # legacy: the TTS voice lives in the Hermes Desktop config
+    merged.pop("session", None)  # legacy: the meeting always follows the active session
     rooms: dict[str, list] = {}
     raw_rooms = merged.get("rooms")
     if isinstance(raw_rooms, dict):

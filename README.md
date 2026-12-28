@@ -15,7 +15,7 @@ No extra service runs on the client: the desktop plugin half renders a Three.js 
 
 ## Features
 
-- **Meeting** (`/meet` or ⌘K "Hermes Nook: Meeting"): mic/speaker pickers, start dialog, live transcript, speech input and spoken replies (sentence-pipelined TTS), typed replies while you are away are dimmed
+- **Meeting** (`/meet` or ⌘K "Hermes Nook: Meeting"): mic/speaker pickers, start dialog, live transcript, speech input and spoken replies (sentence-pipelined TTS), typed replies while you are away are dimmed. The meeting is bound to the session that was active when it started; **Stop** ends it and closes the room tab (closing the tab also ends it safely: mic capture stops, speech stops, state is cleared)
 - **3D room**: modular furniture placed from a layout; the same layout is editable in the plugin's floor-plan editor (drag, rotate, add/remove, collision check)
 - **Saved rooms & templates**: the floor-plan editor keeps named rooms (save, save as, delete, switch) and offers templates (`Layout.json`, `Herman-Room.json`, desk-only) as starting points — layouts live in `plugin-data/<id>/settings.json` (`rooms` + active `room`)
 - **Avatars**: whatever avatar GLBs exist — builtin Herman/Hermine/Hermobot, skinned GLBs in `assets/room/`, and user-local `plugin-data/<id>/avatars/*.glb`; the settings dropdown is filled from disk
@@ -23,7 +23,7 @@ No extra service runs on the client: the desktop plugin half renders a Three.js 
 - **Furniture clips**: each furniture GLB carries its own animation; a clip named like the avatar clip plays in sync (e.g. `Rummage` opens the cabinet drawer while the avatar rummages)
 - **Fully offline**: Three.js 0.170 + GLTFLoader ship bundled in `assets/vendor/` (injected inline into the scene iframe), no CDN request at runtime
 - **Living mode**: after 25 s without session activity the avatar wanders (stations + random floor points), cooks longer, eats at the dining table, sleeps in bed or charges at the dock for hours; any session event brings it back to the desk
-- **Speech**: STT/TTS via the Hermes SDK (`services.media`) — the TTS voice comes from the Hermes Desktop config; session + avatar + room are configurable in the settings panel
+- **Speech**: STT/TTS via the Hermes SDK (`services.media`) — the TTS voice and providers come from the Hermes config; avatar + room are configurable in the settings panel (the meeting follows the currently active session)
 
 ## Package layout
 
@@ -38,13 +38,15 @@ hermes-nook/
 ├── desktop/plugin.js      desktop half: workspace tab, dialog, audio, living mode, room editor
 ├── assets/
 │   ├── scene.html         Three.js 0.170 scene (room, furniture, avatars, navigation, mimic)
-│   ├── vendor/            bundled three.iife.min.js (Three.js 0.170 + GLTFLoader, no CDN/network)
+│   ├── vendor/            bundled three.iife.min.js (Three.js 0.170 + GLTFLoader, no CDN/network),
+│   │                      PROVENANCE.md (pinned versions, flags, sha256, MIT notice)
 │   ├── room/              room + furniture GLBs, avatars, shared animation sets,
 │   │                      Module.json (modules, boxes, anchors, clips), Layout.json, Actions.json
 │   ├── rig/               rig templates (Blender + glTF), bone lists, validate_avatar.py
 │   └── demo/clips.html    clip browser
 ├── skills/avatar-builder/ SKILL.md — how to build custom avatars and furniture
-└── tools/                 dev helpers (animation extraction, room editor, smoke test)
+└── tools/                 dev helpers (animation extraction, room editor, smoke test,
+                           build_vendor.sh — reproducible Three.js bundle)
 ```
 
 ## Development
@@ -63,6 +65,38 @@ python3 assets/rig/validate_avatar.py assets/room/Herman.glb
 ```
 
 Deploy: install the plugin folder from the Hermes plugins page (Desktop target) or copy it into `~/.hermes/plugins/hermes-nook/`.
+
+## Speech providers — data & cost
+
+Hermes Nook has no speech service of its own and makes no outbound network call
+for speech. It forwards **audio** (STT) and **reply text** (TTS) to whatever
+speech stack the user configured in Hermes (`stt.*` / `tts.*` in `config.yaml`,
+via the SDK's `services.media` — the same providers the native media tools use):
+
+- **Speech-to-text**: the recorded utterance (16-bit mono WAV, max ~20 s, capped
+  at 30 MB by the route) is sent to the configured STT provider; the returned
+  transcript is the only thing kept (in the session chat). The temporary WAV is
+  deleted right after transcription; no audio is stored by the plugin.
+- **Text-to-speech**: the spoken reply text (cleaned, max ~300 characters / 3
+  sentences) is sent to the configured TTS provider; the returned audio plays in
+  the renderer and is kept in memory only (object URLs are revoked).
+- **Costs**: usage is billed by the configured provider under the user's own
+  account/credentials; the plugin adds no fee and no crediting of its own.
+  Local providers (e.g. a local VoxCPM/edge server) cost nothing per request.
+  Each utterance/reply triggers exactly one STT or up to three TTS requests.
+- **Data handling**: provider retention/logging policies apply as with any other
+  Hermes speech usage. No audio, transcripts or text are sent anywhere else;
+  nothing is written to disk beyond the deleted temp file.
+
+## Bundled Three.js — provenance
+
+`assets/vendor/three.iife.min.js` is a reproducible build: `three@0.170.0` +
+`GLTFLoader` bundled with `esbuild@0.28.2` (`--bundle --minify --format=iife
+--global-name=__THREE --legal-comments=eof`), sha256
+`7541c66b8eee78dde5077c7ba7668a9432cd3b566de12af6f482768849abca62`, 730,319
+bytes, MIT notice preserved in the bundle footer. `tools/build_vendor.sh`
+rebuilds it from the pinned packages and verifies the hash; details in
+`assets/vendor/PROVENANCE.md`.
 
 ## Assets & licensing
 

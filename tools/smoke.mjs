@@ -1,10 +1,81 @@
-
+/* Smoke + meeting-lifetime contract tests (node, no DOM).
+   Covers: renders, events, mute/unmute capture, close during startup, late
+   microphone grants, late STT results, session binding of transcripts and
+   spoken replies, composer rejection (no retry), dispose cleanup. */
 import plugin, { __test } from '../desktop/plugin.js'
 import { host, __setBundles } from '@hermes/plugin-sdk'
 
+/* ---------------- fakes for the renderer APIs ---------------------------- */
+const acs = []
+class FakeAC {
+  constructor() {
+    this.sampleRate = 48000
+    this.destination = {}
+    this.closed = false
+    this.procs = []
+    acs.push(this)
+  }
+  createMediaStreamSource(stream) {
+    return { connect() {}, disconnect() {}, stream }
+  }
+  createAnalyser() {
+    return { fftSize: 1024, connect() {}, getFloatTimeDomainData(a) { a.fill(0) } }
+  }
+  createScriptProcessor() {
+    const p = {
+      onaudioprocess: null,
+      connected: false,
+      disconnected: false,
+      connect() { this.connected = true },
+      disconnect() { this.disconnected = true }
+    }
+    this.procs.push(p)
+    return p
+  }
+  close() { this.closed = true; return Promise.resolve() }
+}
+
+function fakeStream() {
+  const track = { stopped: false, stop() { this.stopped = true } }
+  return { track, getTracks() { return [track] } }
+}
+
+const gum = { calls: 0, mode: 'resolve', pending: null }
+function installGlobals() {
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      mediaDevices: {
+        getUserMedia() {
+          gum.calls += 1
+          if (gum.mode === 'pending') {
+            return new Promise((res) => { gum.pending = res })
+          }
+          if (gum.mode === 'fail') return Promise.reject(new Error('denied'))
+          return Promise.resolve(fakeStream())
+        }
+      }
+    }
+  })
+  globalThis.window = {
+    AudioContext: FakeAC,
+    addEventListener() {},
+    removeEventListener() {}
+  }
+  globalThis.Audio = class {
+    constructor() { this.onended = null; this.onerror = null }
+    play() { return Promise.resolve() }
+    pause() {}
+  }
+}
+
+/* ---------------- ctx / host mocks --------------------------------------- */
 const registrations = []
 const disposers = []
 const restCalls = []
+const submits = []
+const rpcCalls = []
+let restHook = null
 const ctx = {
   register: (c) => registrations.push(c),
   i18n: {
@@ -18,7 +89,11 @@ const ctx = {
   onDispose: (fn) => disposers.push(fn),
   rest: async (path, opts) => {
     restCalls.push(path)
-    if (path === '/bootstrap') return { scene_html: '<html></html>', layout: [{ key: 'Bed', x: 0, z: 0, yaw: 0 }], modules: { Bed: { boxes: [[0, 0.3, 0, 1, 0.7, 2]] } }, aktionen: {} }
+    if (restHook) {
+      const hooked = await restHook(path, opts)
+      if (hooked !== undefined) return hooked
+    }
+    if (path === '/bootstrap') return { scene_html: '<html></html>', layout: [{ key: 'Bed', x: 0, z: 0, yaw: 0 }], modules: { Bed: { boxes: [[0, 0.3, 0, 1, 0.7, 2]] } }, aktionen: {}, avatars: [] }
     if (path.startsWith('/asset')) return { b64: '' }
     if (path === '/settings') return { settings: {} }
     if (path === '/tts') return { ok: true, mime: 'audio/wav', b64: '' }
@@ -27,46 +102,212 @@ const ctx = {
   }
 }
 
-plugin.register(ctx)
-await new Promise((r) => setTimeout(r, 10))
+let workspace = null
+host.openWorkspace = (id, opts) => {
+  workspace = opts
+  return () => {
+    workspace = null
+    if (opts && typeof opts.onClose === 'function') opts.onClose()
+  }
+}
+host.composer.submit = (sid, text) => {
+  submits.push({ sid, text })
+  return true
+}
+host.request = (method, args) => {
+  rpcCalls.push({ method, args })
+  return Promise.resolve({})
+}
 
+function assert(cond, msg) {
+  if (!cond) {
+    console.error('FAIL:', msg)
+    process.exitCode = 1
+    throw new Error(msg)
+  }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+async function waitFor(fn, ms = 2000) {
+  const t0 = Date.now()
+  while (Date.now() - t0 < ms) {
+    if (fn()) return true
+    await sleep(10)
+  }
+  return false
+}
+
+installGlobals()
+plugin.register(ctx)
+await waitFor(() => registrations.length > 0)
+await sleep(30)
+
+const T = __test
+
+/* ---------------- baseline: renders + events ----------------------------- */
 function walk(node, depth = 0) {
   if (!node || depth > 40) return
   if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1)); return }
   if (typeof node !== 'object') return
   if (typeof node.type === 'function') {
-    const out = node.type({ ...(node.props || {}) })
-    walk(out, depth + 1)
+    walk(node.type({ ...(node.props || {}) }), depth + 1)
     return
   }
   if (node.props && node.props.children != null) walk(node.props.children, depth + 1)
 }
-
 let renders = 0
 for (const r of registrations) {
   if (typeof r.render === 'function') { walk(r.render()); renders++ }
 }
-console.log('registered:', registrations.map((r) => r.id).join(','), '| renders:', renders)
-
-// open meet dialog via event
+assert(renders > 0, 'registrations render')
 host.__emit('plugin.hermes-nook.meet.open', {})
 for (const r of registrations) if (typeof r.render === 'function') walk(r.render())
-console.log('meet dialog open: ok')
-
-// settings panel + room editor render
-__test.$settingsOpen.set(true)
+T.$settingsOpen.set(true)
 for (const r of registrations) if (typeof r.render === 'function') walk(r.render())
-__test.$settingsOpen.set(false)
-__test.$edit.set(true)
+T.$settingsOpen.set(false)
+T.$edit.set(true)
 for (const r of registrations) if (typeof r.render === 'function') walk(r.render())
-__test.$edit.set(false)
-console.log('settings + editor render: ok')
+T.$edit.set(false)
+console.log('renders + dialog/settings/editor: ok')
 
-// simulate events
-host.__emit('message.start', { session_id: 'sess-1', payload: {} })
-host.__emit('tool.start', { session_id: 'sess-1', payload: { name: 'x' } })
-host.__emit('message.complete', { session_id: 'sess-1', payload: { text: 'Hallo Welt' } })
-console.log('events: ok')
-console.log('rest calls:', restCalls.join(' '))
+/* ---------------- 1. mute / unmute stops and flushes capture ------------- */
+gum.calls = 0
+gum.mode = 'resolve'
+T.startMeeting()
+await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+assert(T.$meeting.get() === true, 'meeting running')
+assert(T.meet.session === 'sess-1', 'meeting bound to active session at start')
+const firstStream = T.meet.stream
+const firstProc = T.meet.proc
+const firstAc = T.meet.actx
+/* fake an in-flight utterance + rolling buffer */
+T.meet.recording = true
+T.meet.chunks = [new Float32Array(8)]
+T.meet.ring = [new Float32Array(8), new Float32Array(8)]
+T.setUserMuted(true)
+assert(firstStream.track.stopped === true, 'mute stops the capture track')
+assert(firstProc.disconnected === true, 'mute disconnects the recorder processor')
+assert(firstAc.closed === true, 'mute closes the audio context')
+assert(T.meet.stream === null && T.meet.poll === null && T.meet.proc === null, 'mute clears capture state')
+assert(T.meet.recording === false && T.meet.chunks.length === 0 && T.meet.ring.length === 0, 'mute flushes buffers')
+const sttBefore = restCalls.filter((p) => p === '/stt').length
+await sleep(260) // micTick interval would run if poll were left behind
+assert(restCalls.filter((p) => p === '/stt').length === sttBefore, 'no STT from muted audio')
+assert(gum.calls === 1, 'mute does not reopen the mic')
+T.setUserMuted(false)
+await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+assert(gum.calls === 2, 'unmute opens a fresh capture')
+assert(T.meet.stream !== firstStream, 'unmute uses a new stream')
+T.stopMeetingAndClose()
+await sleep(10)
+assert(T.$meeting.get() === false, 'stop ends the meeting')
+assert(workspace === null, 'stop closes the room tab')
+console.log('mute/unmute: ok')
+
+/* ---------------- 2. close during startup: pending mic grant ------------- */
+gum.calls = 0
+gum.mode = 'pending'
+T.startMeeting()
+await waitFor(() => gum.pending !== null)
+assert(gum.pending !== null, 'getUserMedia pending during startup')
+T.stopMeetingAndClose() // close while startup still waits for permission
+await sleep(10)
+const granted = fakeStream()
+const pend = gum.pending
+gum.pending = null
+pend(granted)
+await sleep(40)
+assert(granted.track.stopped === true, 'late mic grant is released after close')
+assert(T.meet.stream === null && T.meet.poll === null, 'late grant does not start capture')
+console.log('close during startup: ok')
+
+/* ---------------- 3. late STT result after close is discarded ------------ */
+gum.mode = 'resolve'
+let resolveStt = null
+restHook = (path) => {
+  if (path === '/stt') return new Promise((res) => { resolveStt = res })
+  return undefined
+}
+submits.length = 0
+T.$chat.set([])
+T.startMeeting()
+await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+const pcm = [new Float32Array(48000 * 0.4)]
+void T.finishUtterance(pcm)
+await waitFor(() => resolveStt !== null)
+T.stopMeetingAndClose()
+await sleep(10)
+resolveStt({ ok: true, transcript: 'late ghost text' })
+resolveStt = null
+await sleep(50)
+assert(submits.length === 0, 'late transcript after close is not submitted')
+assert(!T.$chat.get().some((m) => m.text === 'late ghost text'), 'late transcript not shown')
+restHook = null
+console.log('late STT after close: ok')
+
+/* ---------------- 4. session change during transcription ---------------- */
+gum.mode = 'resolve'
+let pendingStt2 = null
+restHook = (path) => {
+  if (path === '/stt') return new Promise((res) => { pendingStt2 = res })
+  return undefined
+}
+submits.length = 0
+T.$chat.set([])
+T.startMeeting()
+await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+assert(T.meet.session === 'sess-1', 'meeting session captured (sess-1)')
+const origActive = host.state.activeSessionId
+host.state.activeSessionId = { get: () => 'sess-2' } // user switches session mid-STT
+void T.finishUtterance(pcm)
+await waitFor(() => pendingStt2 !== null)
+pendingStt2({ ok: true, transcript: 'bound hello' })
+pendingStt2 = null
+await sleep(50)
+restHook = null
+assert(submits.length === 1 && submits[0].sid === 'sess-1' && submits[0].text === 'bound hello', 'transcript goes to the original meeting session')
+assert(T.$chat.get().filter((m) => m.who === 'user' && m.text === 'bound hello').length === 1, 'confirmed transcript pushed once')
+/* rejected composer: no RPC fallback, no chat push, error surfaced */
+submits.length = 0
+rpcCalls.length = 0
+host.composer.submit = () => false
+T.$chat.set([])
+T.$voiceMsg.set('')
+const okRejected = await T.submitUserText('please fail', 'sess-1', T.meet.epoch)
+assert(okRejected === false, 'rejected submit returns false')
+assert(rpcCalls.length === 0, 'rejected composer submission is not retried via RPC')
+assert(T.$chat.get().length === 0, 'rejected message not added to chat')
+assert(String(T.$voiceMsg.get()).length > 0, 'rejection surfaced to the user')
+host.composer.submit = (sid, text) => { submits.push({ sid, text }); return true }
+/* no confirmed session: fail closed */
+const okNoSid = await T.submitUserText('no session', '')
+assert(okNoSid === false && submits.length === 0, 'no confirmed session -> no submit')
+T.stopMeetingAndClose()
+host.state.activeSessionId = origActive
+await sleep(10)
+console.log('session binding + rejection: ok')
+
+/* ---------------- 5. spoken replies bound to meeting + session ----------- */
+const ttsPaths = []
+restHook = (path, opts) => {
+  if (path === '/tts') { ttsPaths.push(opts && opts.body && opts.body.text); return { ok: true, mime: 'audio/wav', b64: '' } }
+  return undefined
+}
+T.startMeeting()
+await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+host.__emit('message.complete', { session_id: 'other-session', payload: { text: 'fremde antwort' } })
+await sleep(50)
+assert(ttsPaths.length === 0, 'reply from another session is not spoken')
+host.__emit('message.complete', { session_id: 'sess-1', payload: { text: 'Eigene Antwort.' } })
+await waitFor(() => ttsPaths.length > 0)
+assert(ttsPaths.length > 0, 'reply for the bound session is spoken')
+restHook = null
+T.stopMeetingAndClose()
+await sleep(20)
+console.log('spoken reply binding: ok')
+
+/* ---------------- 6. dispose cleans everything up ------------------------ */
 for (const d of disposers) d()
+await sleep(10)
+assert(T.$meeting.get() === false && T.meet.stream === null, 'dispose ends meeting and releases capture')
+console.log('dispose: ok')
 console.log('SMOKE OK')
