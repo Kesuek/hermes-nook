@@ -134,7 +134,9 @@ baseLights.push({ light: hemi, base: 1.53 })
 for (const [x, y, z, power, color] of [
   [0, 2.38, 1.9, 6, 0xffe6d9],
   [-0.65, 2.27, -1.7, 6, 0xd1e8ff],
-  [-1.3, 1.0, -3.78, 1, 0xffb565],
+  /* kein freier Punktstrahler in der linken hinteren Ecke mehr: dort haengt
+     keine Lampe, der warme Fleck wirkte wie eine Lichtquelle ohne Leuchte.
+     Decke/Wandleisten/Wandspill uebernehmen die Ausleuchtung. */
   [1.8, 1.42, -3.3, 1, 0xabddff],
   [-2.15, 1.5, -0.4, 1.9, 0x6fbaff]
 ]) {

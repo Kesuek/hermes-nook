@@ -501,6 +501,10 @@ class PackIntegrationTest(unittest.TestCase):
         html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
         self.assertIn("setShape('Standby', 0)", html)
 
+    def test_corner_light_removed(self):
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        self.assertNotIn("[-1.3, 1.0, -3.78, 1, 0xffb565]", html)
+
 
 if __name__ == "__main__":
     unittest.main()
