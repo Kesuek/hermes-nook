@@ -696,7 +696,7 @@ const STATIONS = {
 }
 
 /* Walking clip is authored in place: 0.9667 s cycle at 1.3108 m/s (Felix 1.2831 m/s) */
-const walker = { path: [], idx: 0, station: '', active: false, speed: 1.3107864105900364 }
+const walker = { path: [], idx: 0, station: '', active: false, speed: 1.3107864105900364, waitFrames: 0 }
 
 /* Arbeits-Pausen: Bei langem Denken/Arbeiten nicht ewig im Type-Loop kleben,
    sondern im Wechsel tippen -> Fenster (LookOut) -> umherlaufen + Ponder ->
@@ -725,6 +725,7 @@ function gotoRandomSpot() {
     walker.idx = 0
     walker.station = 'roam'
     walker.active = true
+    walker.waitFrames = 1
     state.walking = true
     state.station = ''
     state.lastGo = { station: 'roam', ok: true }
@@ -833,6 +834,7 @@ function gotoStation(station, wantedSeat) {
     walker.idx = 0
     walker.station = station
     walker.active = true
+    walker.waitFrames = 1
     state.walking = true
     state.station = ''
     playLoop('Walk')
@@ -968,6 +970,10 @@ function report() {
 
 function stepWalker(dt) {
   if (!walker.active || !walker.path.length) return
+  /* Walk-Clip erst einmal vom Mixer auswerten lassen, bevor sich der Root
+     dreht/bewegt: sonst zeigt der erste Frame noch die letzte Stationspose
+     (am Aktenschrank wirkte das wie eine kurze T-Pose beim Losgehen). */
+  if (walker.waitFrames > 0) { walker.waitFrames -= 1; return }
   let remaining = walker.speed * dt
   while (remaining > 0 && walker.idx < walker.path.length) {
     const p = walker.path[walker.idx]

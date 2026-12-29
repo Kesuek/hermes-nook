@@ -643,6 +643,15 @@ console.log(JSON.stringify({ out, sentences: splitSentences(out) }));
         self.assertNotIn("pendingOnce = null\n    a.stop()", fin)
         self.assertIn("retireAction(a)", fin)
 
+    def test_walk_starts_after_clip_evaluated(self):
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        self.assertIn("waitFrames: 0", html)
+        step = html[html.index("function stepWalker(dt)"):html.index("/* Build", html.index("function stepWalker(dt)"))]
+        guard = step.index("if (walker.waitFrames > 0)")
+        move = step.index("walker.speed * dt")
+        self.assertLess(guard, move)
+        self.assertGreaterEqual(html.count("walker.waitFrames = 1"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

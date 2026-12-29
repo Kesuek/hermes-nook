@@ -32,6 +32,7 @@ All notable changes to Hermes Nook. Versions follow the plugin manifest (`plugin
 - Duplicate meeting reply chat message after the reveal finished
 - Ceiling bright hotspot (overhead point lights lowered, ceiling roughness 1)
 - Lamp-less corner light source removed
+- Leaving the cabinet: the walker holds the last pose and rotation for one frame while the Walk clip is evaluated by the mixer before the root starts turning (no brief T-pose at the end of the cabinet visit)
 
 ## 0.4.7 and earlier
 
