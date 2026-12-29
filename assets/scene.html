@@ -1023,9 +1023,11 @@ function mixerRootClips() { return clipsRef }
 function applyPhaseAction() {
   if (!state.built || !mixer) return
   if (walker.active) return
-  /* Nur zum Sprechen MUSS er am Schreibtisch sitzen; Denken/Arbeiten darf
-     auch am Aktenschrank (Rummage), in der Küche (Cook) usw. stattfinden. */
-  if (state.phase === 'speaking' && state.station !== 'desk') {
+  /* Sprechen, Denken und Arbeiten passieren am Schreibtisch: steht er gerade
+     woanders (Living-Runde, Aktenschrank …), geht er hin und tippt/entspannt.
+     Nur freies Umherwandern (phase 'living') / Idle lässt ihn, wo er ist;
+     explizite nook_scene-Kommandos bleiben unberührt (kein Phasenwechsel). */
+  if ((state.phase === 'speaking' || state.phase === 'thinking' || state.phase === 'working') && state.station !== 'desk') {
     gotoStation('desk')
     return
   }
