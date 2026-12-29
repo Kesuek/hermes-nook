@@ -385,6 +385,36 @@ class PackIntegrationTest(unittest.TestCase):
         self.assertFalse((self.ROOM / "Riva.glb").exists())
         self.assertEqual(pa._BUILTIN_AVATAR_FILES.get("hermobot"), "Hermobot.glb")
 
+    def test_shared_animation_sets_have_new_clips(self):
+        import struct
+
+        def read(path):
+            raw = path.read_bytes()
+            jlen = int.from_bytes(raw[12:16], "little")
+            doc = json.loads(raw[20:20 + jlen])
+            off = 20 + jlen + 8
+            binc = raw[off:]
+            return doc, binc
+
+        def dur(doc, binc, anim):
+            acc = doc["accessors"][anim["samplers"][0]["input"]]
+            if "max" in acc:
+                return acc["max"][0]
+            bv = doc["bufferViews"][acc["bufferView"]]
+            start = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+            return struct.unpack_from("<f", binc, start + (acc["count"] - 1) * 4)[0]
+
+        for fname in ("Animations-no-tail.glb", "Animations-with-tail.glb"):
+            doc, binc = read(self.ROOM / fname)
+            clips = {a["name"]: a for a in doc.get("animations", [])}
+            for name in ("Walk", "LookOut", "Clap", "Cheer", "Laugh", "BellyRub",
+                         "Drawer1", "Drawer2", "Drawer3", "FridgeOpen", "FridgeSearch",
+                         "FridgeClose", "PanelUse", "DockEnter"):
+                self.assertIn(name, clips, f"{fname}: {name}")
+            self.assertAlmostEqual(dur(doc, binc, clips["Walk"]), 0.9667, delta=0.01)
+            self.assertAlmostEqual(dur(doc, binc, clips["LookOut"]), 14.0, delta=0.05)
+            self.assertEqual(len(doc.get("meshes", [])), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
