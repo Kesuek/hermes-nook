@@ -132,8 +132,10 @@ const hemi = new THREE.HemisphereLight(0xfffaff, 0xbfbad9, 1.53)
 scene.add(hemi)
 baseLights.push({ light: hemi, base: 1.53 })
 for (const [x, y, z, power, color] of [
-  [0, 2.38, 1.9, 6, 0xffe6d9],
-  [-0.65, 2.27, -1.7, 6, 0xd1e8ff],
+  /* Deckennahe Strahler tiefer gelegt: bei y ~2.3 entstand ein sichtbarer Hotspot
+     an der Decke wie eine Lampe ohne Leuchte. y ~1.7 + weicheres Niveau. */
+  [0, 1.72, 1.9, 4.6, 0xffe6d9],
+  [-0.65, 1.68, -1.7, 4.6, 0xd1e8ff],
   /* kein freier Punktstrahler in der linken hinteren Ecke mehr: dort haengt
      keine Lampe, der warme Fleck wirkte wie eine Lichtquelle ohne Leuchte.
      Decke/Wandleisten/Wandspill uebernehmen die Ausleuchtung. */
@@ -1137,7 +1139,7 @@ function applyFinish(c) {
       mat.needsUpdate = true
     }
     mat.color.set(ceiling ? c.ceiling : map ? '#ffffff' : color)
-    mat.roughness = ceiling ? .86 : .94
+    mat.roughness = ceiling ? 1 : .94
     if (ceiling) {
       mat.emissive.copy(mat.color)
       mat.emissiveIntensity = .17
