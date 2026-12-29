@@ -609,6 +609,16 @@ class PackIntegrationTest(unittest.TestCase):
         for needle in ("wallPatterns", "data-paper", "paperBack', 'paperFront', 'paperLeft', 'paperRight"):
             self.assertIn(needle, js, needle)
 
+    def test_files_drawer_handover_and_rummage_hands(self):
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        self.assertIn("function retireAction", html)
+        self.assertIn("tameRummageClip", html)
+        self.assertIn("track.name.endsWith('.quaternion')", html)
+        # finished handler no longer stops the action before the next clip starts
+        fin = html[html.index("function playOnceThen(name, after, afterFn)"):html.index("function playOnceThenChain")]
+        self.assertNotIn("pendingOnce = null\n    a.stop()", fin)
+        self.assertIn("retireAction(a)", fin)
+
 
 if __name__ == "__main__":
     unittest.main()

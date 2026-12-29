@@ -391,8 +391,24 @@ function trimBedClip(clip) {
   if (!(clip.duration > b + 0.05)) return clip
   return subclipRange(clip, clip.name, a, b)
 }
+/* Obere Schublade (Rummage): der Clip dreht Handgelenke/Finger stark hin und her.
+   Haende und Finger auf die Startpose einfrieren — Arme bleiben aktiv, aber
+   keine komischen Handbewegungen mehr. */
+function tameRummageClip(clip) {
+  if (!clip || clip.name !== 'Rummage') return clip
+  const tracks = clip.tracks.map((track) => {
+    if (!track.name.endsWith('.quaternion')) return track
+    if (!/^(Hand|Finger|Spitze)/.test(track.name)) return track
+    const v0 = Array.from(track.values.slice(0, 4))
+    const values = new Float32Array(track.times.length * 4)
+    for (let i = 0; i < track.times.length; i++) values.set(v0, i * 4)
+    return new THREE.QuaternionKeyframeTrack(track.name, Array.from(track.times), values)
+  })
+  return new THREE.AnimationClip('Rummage', clip.duration, tracks)
+}
+
 function trimSceneClip(clip) {
-  return trimDeskStandUpClip(trimBedClip(trimDeskSitClip(clip)))
+  return tameRummageClip(trimDeskStandUpClip(trimBedClip(trimDeskSitClip(clip))))
 }
 
 function anchorWorld(root, a) {
@@ -2126,11 +2142,25 @@ function updateProceduralRelax(t) {
 
 let pendingOnce = null
 
+/* Alte Aktion erst nach ein paar Frames stoppen: sobald die neue Aktion
+   laeuft. Ein sofortiges stop() im finished-Handler setzte fuer einen Frame
+   die Bind-Pose (kurze T-Pose) zwischen zwei Clips. */
+function retireAction(act) {
+  if (!act) return
+  const token = (act._retireToken || 0) + 1
+  act._retireToken = token
+  try { act.paused = true } catch {}
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (act._retireToken !== token) return
+    try { act.stop() } catch {}
+  }))
+}
+
 function cancelPendingOnce() {
   if (!pendingOnce) return
   try {
     mixer.removeEventListener('finished', pendingOnce.onFin)
-    pendingOnce.action.stop()
+    retireAction(pendingOnce.action)
   } catch {}
   pendingOnce = null
 }
@@ -2170,9 +2200,10 @@ function playLoop(name) {
   stopProceduralRelax()
   if (name === 'PanelUse') { panelTouchArmed = true; panelTouchDone = false }
   cancelPendingOnce()
-  if (currentLoop && actions[currentLoop]) actions[currentLoop].stop()
+  if (currentLoop && actions[currentLoop]) retireAction(actions[currentLoop])
   const a = actions[name]
   a.reset()
+  a._retireToken = (a._retireToken || 0) + 1
   a.setLoop(THREE.LoopRepeat, Infinity)
   a.play()
   currentLoop = name
@@ -2204,9 +2235,10 @@ function playOnceThen(name, after, afterFn) {
   stopProceduralRelax()
   cancelPendingOnce()
   if (name === 'PanelUse') { panelTouchArmed = true; panelTouchDone = false }
-  if (currentLoop && actions[currentLoop]) actions[currentLoop].stop()
+  if (currentLoop && actions[currentLoop]) retireAction(actions[currentLoop])
   currentLoop = null
   a.reset()
+  a._retireToken = (a._retireToken || 0) + 1
   a.setLoop(THREE.LoopOnce, 1)
   a.clampWhenFinished = true
   a.play()
@@ -2218,17 +2250,15 @@ function playOnceThen(name, after, afterFn) {
     if (e.action !== a) return
     mixer.removeEventListener('finished', onFin)
     pendingOnce = null
-    a.stop()
     /* Waehrend eines laufenden Clips kam ein neues Ziel: erst den Clip sauber
        beenden, dann das gemerkte Ziel anfahren (dort ggf. Exit-Clip spielen). */
     if (!state.exiting && state.queuedGo) {
       const q = state.queuedGo
       state.queuedGo = null
       gotoStation(q.station, q.wantedSeat)
-      return
-    }
-    if (afterFn) afterFn()
+    } else if (afterFn) afterFn()
     else playLoop(after)
+    retireAction(a)
   }
   pendingOnce = { action: a, onFin }
   mixer.addEventListener('finished', onFin)
