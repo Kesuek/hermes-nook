@@ -162,6 +162,7 @@ const state = {
   loop: '',
   station: '',
   walking: false,
+  exitingStation: '',
   nav: null
 }
 const moduleRoots = {}
@@ -305,6 +306,9 @@ async function applyLayout(src) {
   if (avatar && mixer) {
     walker.active = false
     state.walking = false
+    state.exiting = false
+    state.exitingStation = ''
+    state.queuedGo = null
     const a1 = state.anchors.A1
     if (a1) {
       avatar.position.set(a1.pos[0], a1.pos[1], a1.pos[2])
@@ -336,6 +340,7 @@ function setShape(name, v) {
    danach schließt der Loop (Sleep/Relax/Type) bzw. Walk nahtlos an. */
 const CLIP_FPS = 24
 const DESK_SIT_CUT_SEC = 2.5
+const DESK_STANDUP_CUT_SEC = 2.9
 const BED_CLIP_TRIMS = {
   Lie: [1.08, 3.0], // Haltepose am Einstieg überspringen, endet in Sleep-Pose
   GetUp: [0, 3.4] // aufstehen bis zur Stehpose am Einstieg (vor dem Zurücklaufen)
@@ -351,6 +356,10 @@ function trimDeskSitClip(clip) {
   if (!clip || clip.name !== 'Sit' || !(clip.duration > DESK_SIT_CUT_SEC + 0.05)) return clip
   return subclipRange(clip, 'Sit', 0, DESK_SIT_CUT_SEC)
 }
+function trimDeskStandUpClip(clip) {
+  if (!clip || clip.name !== 'StandUp' || !(clip.duration > DESK_STANDUP_CUT_SEC + 0.05)) return clip
+  return subclipRange(clip, 'StandUp', 0, DESK_STANDUP_CUT_SEC)
+}
 function trimBedClip(clip) {
   if (!clip || !BED_CLIP_TRIMS[clip.name]) return clip
   const [a, b] = BED_CLIP_TRIMS[clip.name]
@@ -358,7 +367,7 @@ function trimBedClip(clip) {
   return subclipRange(clip, clip.name, a, b)
 }
 function trimSceneClip(clip) {
-  return trimBedClip(trimDeskSitClip(clip))
+  return trimDeskStandUpClip(trimBedClip(trimDeskSitClip(clip)))
 }
 
 function anchorWorld(root, a) {
@@ -606,7 +615,7 @@ function findPath(from, to) {
 }
 
 const STATIONS = {
-  desk: { anchor: 'A1', enter: ['Sit'], loop: 'Relax' },
+  desk: { anchor: 'A1', enter: ['Sit'], loop: 'Relax', exit: ['StandUp'], exitOffset: [0, 0, 0.1174] },
   files: { anchor: 'A3', loop: 'Drawer1', drawers: ['Drawer1', 'Drawer2', 'Drawer3', 'Rummage'] },
   fridge: { anchor: 'Fridge', enter: ['FridgeOpen'], loop: 'FridgeSearch', exit: ['FridgeClose'] },
   panel: { anchor: 'PanelUse', loop: 'PanelUse' },
@@ -614,7 +623,7 @@ const STATIONS = {
   window: { anchor: 'A4', loop: 'LookOut' },
   bed: { anchor: 'Einstieg', anchorAlt: 'A2', rigAnchor: 'A2', enter: ['Lie'], loop: 'Sleep', exit: ['GetUp'] },
   tube: { anchor: 'A9', loop: 'TubeUse' },
-  couch: { anchor: 'Links', enter: ['CouchSit'], loop: 'CouchIdle' },
+  couch: { anchor: 'Start-1', anchorAlt: 'Links', rigAnchor: 'Links', enter: ['CouchSit'], loop: 'CouchIdle', exit: ['CouchUp'] },
   /* Riva-Ladestation: rein rückwärts (DockEnter->DockIn), Batterie-Loop,
      raus mit DockOut->DockExit. requireClip: nur mit Dock-Clips (Riva). */
   /* Esstisch-Gruppe: 4 Plaetze (Anker L1/L2/R1/R2), Clip-Satz je Platz im Moebel */
@@ -697,6 +706,13 @@ function stationAnchors(station, wantedSeat) {
 function gotoStation(station, wantedSeat) {
   const def = STATIONS[station]
   if (!def || !avatar) return
+  /* Station erst sauber verlassen / Ankunftsclip fertig laufen lassen: ein
+     neues Ziel wird nicht in laufende Uebergaenge schneiden, sondern wartet. */
+  if (state.exiting || (pendingOnce && state.station)) {
+    state.queuedGo = { station, wantedSeat }
+    state.lastGo = { station, ok: true, queued: true }
+    return
+  }
   const prevSeat = state.diningSeat
   const prevFiles = state.filesDrawer
   if (station === 'files') {
@@ -745,18 +761,34 @@ function gotoStation(station, wantedSeat) {
   if (state.station && exits.length) {
     const fromStation = state.station
     state.station = ''
+    state.exiting = true
+    state.exitingStation = fromStation
     walker.station = station
     state.walking = true
     report()
     const afterExit = () => {
-      /* Nach dem Aufstehen steht der Körper am Einstieg (gebackener Offset);
-         Root dorthin setzen, damit der Walk-Clip nahtlos ansetzt. */
+      /* Nach dem Aufstehen steht der Koerper am Einstieg/Austritt (gebackener
+         Clip-Offset); Root dorthin setzen, damit der Walk-Clip nahtlos ansetzt. */
       const d = STATIONS[fromStation] || {}
-      const e = d.rigAnchor ? state.anchors[d.anchor] || state.anchors[d.anchorAlt] : null
+      let e = null
+      if (fromStation === 'dining' && state.diningSeat) {
+        e = state.anchors[state.diningSeat + '_Start'] || state.anchors[state.diningSeat] || null
+      } else if (d.rigAnchor) {
+        e = state.anchors[d.anchor] || state.anchors[d.anchorAlt] || state.anchors[d.rigAnchor] || null
+      }
       if (e) {
         avatar.position.set(e.pos[0], e.pos[1], e.pos[2])
         avatar.rotation.y = e.yaw
+      } else if (d.exitOffset) {
+        const offZ = d.exitOffset[2] || 0
+        avatar.position.x += Math.sin(avatar.rotation.y) * offZ
+        avatar.position.z += Math.cos(avatar.rotation.y) * offZ
       }
+      state.exiting = false
+      state.exitingStation = ''
+      const q = state.queuedGo
+      state.queuedGo = null
+      if (q) { gotoStation(q.station, q.wantedSeat); return }
       beginWalk()
     }
     playOnceThenChain(exits, null, afterExit)
@@ -1871,7 +1903,8 @@ function cancelPendingOnce() {
    anderen Möbel-Clips ausblenden (Schublade geht auf, wenn der Avatar rumkramt). */
 function syncModuleClips(name, loop) {
   /* Sitzplatz-Clips der DiningGroup heissen DiningSit_L1 … -> Suffix des gewaehlten Platzes */
-  const seat = state.station === 'dining' && state.diningSeat ? state.diningSeat : ''
+  const inDining = state.station === 'dining' || state.exitingStation === 'dining'
+  const seat = inDining && state.diningSeat ? state.diningSeat : ''
   const names = seat ? [name + '_' + seat, name] : [name]
   for (const ma of moduleAnims) {
     for (const [cn, act] of Object.entries(ma.actions)) {
@@ -1948,6 +1981,14 @@ function playOnceThen(name, after, afterFn) {
     mixer.removeEventListener('finished', onFin)
     pendingOnce = null
     a.stop()
+    /* Waehrend eines laufenden Clips kam ein neues Ziel: erst den Clip sauber
+       beenden, dann das gemerkte Ziel anfahren (dort ggf. Exit-Clip spielen). */
+    if (!state.exiting && state.queuedGo) {
+      const q = state.queuedGo
+      state.queuedGo = null
+      gotoStation(q.station, q.wantedSeat)
+      return
+    }
     if (afterFn) afterFn()
     else playLoop(after)
   }

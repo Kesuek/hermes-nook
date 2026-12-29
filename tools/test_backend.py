@@ -505,6 +505,48 @@ class PackIntegrationTest(unittest.TestCase):
         html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
         self.assertNotIn("[-1.3, 1.0, -3.78, 1, 0xffb565]", html)
 
+    def test_station_exits_clean(self):
+        import struct
+
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        for needle in ("exit: ['StandUp']", "exit: ['CouchUp']", "DESK_STANDUP_CUT_SEC", "state.queuedGo", "state.exitingStation"):
+            self.assertIn(needle, html, needle)
+        # StandUp is a round-trip clip: trimmed at 2.9 s it ends in the standing Sit@0 pose
+        raw = (self.ROOM / "Animations-no-tail.glb").read_bytes()
+        jlen = int.from_bytes(raw[12:16], "little")
+        doc = json.loads(raw[20:20 + jlen])
+        off = 20 + jlen + 8
+        binc = raw[off:]
+
+        def acc(i):
+            a = doc["accessors"][i]
+            bv = doc["bufferViews"][a["bufferView"]]
+            o = bv.get("byteOffset", 0) + a.get("byteOffset", 0)
+            ct = {5126: "f", 5123: "H", 5125: "I", 5121: "B"}[a["componentType"]]
+            n = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[a["type"]]
+            sz = struct.calcsize(ct) * n
+            st = bv.get("byteStride", sz)
+            return [struct.unpack_from("<" + ct * n, binc, o + k * st) for k in range(a["count"])]
+
+        nodes = doc["nodes"]
+        clips = {a["name"]: a for a in doc["animations"]}
+
+        def pose(name, t):
+            out = {}
+            for ch in clips[name]["channels"]:
+                s = clips[name]["samplers"][ch["sampler"]]
+                times = [x[0] for x in acc(s["input"])]
+                vals = acc(s["output"])
+                i = min(range(len(times)), key=lambda k: abs(times[k] - t))
+                tn = ch["target"].get("node")
+                out[(nodes[tn].get("name") if tn is not None else "?", ch["target"]["path"])] = vals[i]
+            return out
+
+        a = pose("StandUp", 2.9)
+        b = pose("Sit", 0.0)
+        dist = max(max(abs(x - y) for x, y in zip(a[k], b[k])) for k in set(a) & set(b))
+        self.assertLess(dist, 0.06, f"StandUp@2.9 should end in the standing Sit@0 pose ({dist})")
+
 
 if __name__ == "__main__":
     unittest.main()
