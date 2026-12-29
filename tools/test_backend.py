@@ -4,6 +4,7 @@ Covers the profile-lookup fail-closed contract: if the host cannot resolve the
 profile home, the plugin must fail instead of silently touching ~/.hermes.
 """
 import importlib.util
+import json
 import pathlib
 import sys
 import tempfile
@@ -288,6 +289,77 @@ class BedClipTest(unittest.TestCase):
         html = (API_PATH.parent.parent / "assets" / "scene.html").read_text()
         self.assertIn("BED_CLIP_TRIMS", html)
         self.assertIn("rigAnchor: 'A2'", html)
+
+
+class PackIntegrationTest(unittest.TestCase):
+    """New Wohnstudio pack: clocks settings, wall photo, dining spoons on table,
+    cabinet drawers, fridge station, new avatar (Riva as Hermobot)."""
+
+    ROOM = API_PATH.parent.parent / "assets" / "room"
+
+    def test_clocks_settings_validation(self):
+        c = pa._clean_clocks({"zone": "Asia/Tokyo", "format": "12", "date": False, "seconds": True})
+        self.assertEqual(c, {"zone": "Asia/Tokyo", "format": "12", "date": False, "seconds": True})
+        bad = pa._clean_clocks({"zone": "bad zone!", "format": "x", "date": 1})
+        self.assertEqual(bad["zone"], pa.DEFAULTS["clocks"]["zone"])
+        self.assertEqual(bad["format"], "24")
+        self.assertTrue(bad["date"])
+
+    def test_photo_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            orig = pa._hermes_home
+            pa._hermes_home = lambda: pathlib.Path(d)
+            try:
+                self.assertEqual(pa._photo_payload(), "")
+                res = __import__("asyncio").run(pa.put_photo({"dataUrl": "data:image/png;base64,AAAA"}))
+                self.assertTrue(res["ok"])
+                self.assertEqual(pa._photo_payload(), "data:image/png;base64,AAAA")
+                with self.assertRaises(Exception):
+                    __import__("asyncio").run(pa.put_photo({"dataUrl": "not-an-image"}))
+            finally:
+                pa._hermes_home = orig
+
+    def test_new_modules_and_files_exist(self):
+        mods = json.loads((self.ROOM / "Module.json").read_text(encoding="utf-8"))
+        for key in ("Fridge", "Cabinet", "DiningGroup", "Spoon", "LightPanel", "PictureFrame",
+                    "Television", "AnalogClock", "DigitalClock"):
+            self.assertIn(key, mods, key)
+            self.assertTrue((self.ROOM / mods[key]["file"]).is_file(), mods[key]["file"])
+        self.assertEqual(mods["Fridge"]["clips"], ["FridgeOpen", "FridgeSearch", "FridgeClose"])
+        self.assertEqual(mods["Cabinet"]["clips"], ["Rummage", "Drawer1", "Drawer2", "Drawer3"])
+        self.assertEqual(mods["DiningGroup"]["file"], "DiningGroup.glb")
+
+    def test_dining_spoons_rest_on_table(self):
+        import struct
+
+        raw = (self.ROOM / "DiningGroup.glb").read_bytes()
+        jlen = int.from_bytes(raw[12:16], "little")
+        doc = json.loads(raw[20:20 + jlen])
+        nodes = doc["nodes"]
+        spoons = [n for n in nodes if str(n.get("name", "")).startswith("Loeffel_")]
+        self.assertEqual(len(spoons), 4)
+        for n in spoons:
+            t = n.get("translation")
+            self.assertIsNotNone(t, n.get("name"))
+            self.assertAlmostEqual(t[1], 0.786, places=2)  # table height, not 0 (under chair)
+
+    def test_scene_has_clocks_media_drawers_fridge_and_lips(self):
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        for needle in ("setupWallModule", "imageOrientation: 'from-image'", "flipY = false",
+                       "FridgeOpen", "FridgeSearch", "FridgeClose", "Drawer1", "Drawer2", "Drawer3",
+                       "name === 'clocks'", "name === 'lips'", "1.3107864105900364", "updateClocks"):
+            self.assertIn(needle, html, needle)
+
+    def test_plugin_interim_lips_and_clock_ui(self):
+        js = (API_PATH.parent.parent / "desktop" / "plugin.js").read_text(encoding="utf-8")
+        self.assertIn("name: 'lips'", js)
+        self.assertIn("nook-set-clock-zone", js)
+        self.assertIn("framePhoto", js)
+
+    def test_riva_asset_is_hermobot(self):
+        self.assertTrue((self.ROOM / "Hermobot.glb").is_file())
+        self.assertFalse((self.ROOM / "Riva.glb").exists())
+        self.assertEqual(pa._BUILTIN_AVATAR_FILES.get("hermobot"), "Hermobot.glb")
 
 
 if __name__ == "__main__":

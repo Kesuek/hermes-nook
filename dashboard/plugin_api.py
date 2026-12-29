@@ -35,6 +35,7 @@ DEFAULTS: dict = {
     "avatar": "herman",
     "stt": {"language": "de", "enabled": True},
     "tts": {"enabled": True, "muted": False},
+    "clocks": {"zone": "Europe/Berlin", "format": "24", "date": True, "seconds": False},
     "layout": None,  # list of {key, x, z, yaw} of the active room; None = DEFAULT_LAYOUT
 }
 
@@ -48,7 +49,28 @@ DEFAULT_LAYOUT: list = [
     {"key": "Rug", "x": 0.34, "z": 1.5, "yaw": 90},
     {"key": "Desk", "x": 0.0, "z": 2.84, "yaw": 0},
     {"key": "DeskChair", "x": 0.0, "z": 1.76, "yaw": 0},
+    {"key": "LightPanel", "x": 0.55, "z": -4.2, "yaw": 0},
+    {"key": "PictureFrame", "x": -1.42, "z": 3.4, "yaw": 180},
+    {"key": "Television", "x": 2.4, "z": 0.65, "yaw": 270},
+    {"key": "AnalogClock", "x": -2.4, "z": -2.15, "yaw": 90},
+    {"key": "DigitalClock", "x": 2.4, "z": 2.05, "yaw": 270},
 ]
+
+
+def _clean_clocks(raw, base: dict | None = None) -> dict:
+    """Validate wall-clock settings (timezone, 12/24 h, date, seconds)."""
+    out = dict(base or DEFAULTS["clocks"])
+    if not isinstance(raw, dict):
+        return out
+    zone = raw.get("zone")
+    if isinstance(zone, str) and 1 <= len(zone) <= 64 and all(c.isalnum() or c in "/_+-" for c in zone):
+        out["zone"] = zone
+    if str(raw.get("format")) in ("12", "24"):
+        out["format"] = str(raw["format"])
+    for k in ("date", "seconds"):
+        if k in raw:
+            out[k] = bool(raw[k])
+    return out
 
 
 def _clean_layout(raw) -> list | None:
@@ -162,7 +184,9 @@ async def put_settings(payload: dict = Body(...)) -> dict:
             body["layout"] = cleaned
     body.pop("voice", None)  # the TTS voice belongs to the Hermes Desktop config, not the room
     body.pop("session", None)  # the meeting follows the active session, never a pinned one
-    allowed = ("avatar", "living_idle_seconds", "layout", "stt", "tts")
+    if "clocks" in body:
+        body["clocks"] = _clean_clocks(body["clocks"], current.get("clocks"))
+    allowed = ("avatar", "living_idle_seconds", "layout", "stt", "tts", "clocks")
     body = {k: v for k, v in body.items() if k in allowed}
     current.update(body)
     rooms = dict(current.get("rooms") or {})
@@ -331,6 +355,7 @@ async def bootstrap() -> dict:
         "settings": settings,
         "room": settings.get("room") or "",
         "avatars": _avatar_choices(),
+        "photo": _photo_payload(),
     }
 
 
@@ -456,6 +481,48 @@ async def asset(name: str = Query(..., min_length=1, max_length=120)) -> dict:
         raise HTTPException(status_code=404, detail=f"asset not found: {name}")
     raw = path.read_bytes()
     return {"name": name, "size": len(raw), "b64": base64.b64encode(raw).decode("ascii")}
+
+
+# ---------------------------------------------------------------------------
+# Wall media (picture frame photo)
+# ---------------------------------------------------------------------------
+
+_MEDIA_TYPES = {"photo": ("photo.json", 8 * 1024 * 1024)}
+
+
+def _media_dir() -> Path:
+    return _hermes_home() / "plugin-data" / PLUGIN_ID / "media"
+
+
+def _photo_payload() -> str:
+    """Stored picture-frame photo as a data URL ('' when none was chosen yet)."""
+    try:
+        meta = json.loads((_media_dir() / "photo.json").read_text(encoding="utf-8"))
+        if isinstance(meta, dict) and isinstance(meta.get("dataUrl"), str):
+            return meta["dataUrl"]
+    except Exception:
+        pass
+    return ""
+
+
+@_router.get("/photo")
+async def get_photo() -> dict:
+    return {"photo": _photo_payload()}
+
+
+@_router.put("/photo")
+async def put_photo(payload: dict = Body(...)) -> dict:
+    data = payload.get("dataUrl") if isinstance(payload, dict) else None
+    if data is None:
+        data = ""
+    if not isinstance(data, str) or not data.startswith("data:image/"):
+        raise HTTPException(status_code=400, detail="dataUrl must be an image data URL")
+    if len(data) > _MEDIA_TYPES["photo"][1]:
+        raise HTTPException(status_code=413, detail="image too large (max 6 MB)")
+    d = _media_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "photo.json").write_text(json.dumps({"dataUrl": data}), encoding="utf-8")
+    return {"ok": True, "photo": data}
 
 
 @_router.get("/health")

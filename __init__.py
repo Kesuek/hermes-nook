@@ -38,16 +38,18 @@ def meet(ctx: CommandContext, raw_args: str = "") -> str:
 def nook_scene(ctx: ToolCall, action: str, target: str = "") -> str:
     """Send a scene command to the Hermes Nook room.
 
-    action: "go" (target: desk, files, stove, window, bed, couch, dock, dining, roam),
+    action: "go" (target: desk, files, files:1..3, files:4, fridge, stove, window, bed,
+                  couch, dock, dining, dining:<L1|L2|R1|R2>, panel, roam),
             "eat" (sit and eat one bite — only while seated at the dining table),
+            "gesture" (target: clap, cheer, laugh, bellyrub),
             "emote" (target: wave, yawn, happy, sad, thinking …) or "wave".
     """
     act = str(action or "").strip().lower()
     tgt = str(target or "").strip().lower()
-    if act not in ("go", "eat", "emote", "wave"):
-        return f"unknown action {act!r} (use go, eat, emote, wave)"
+    if act not in ("go", "eat", "emote", "wave", "gesture"):
+        return f"unknown action {act!r} (use go, eat, gesture, emote, wave)"
     if act == "go" and not tgt:
-        return "go needs a target station (desk, files, stove, window, bed, couch, dock, dining, roam)"
+        return "go needs a target station (desk, files, files:1..3, fridge, stove, window, bed, couch, dock, dining, panel, roam)"
     payload: dict[str, object] = {"cmd": act, "value": tgt}
     try:
         ok = ctx.services.events.emit("scene.cmd", payload)

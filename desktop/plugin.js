@@ -91,6 +91,11 @@ const $fAvatar = atom('herman')
    plugin-data/<id>/avatars/*.glb). No hardcoded list — whatever exists shows in the dropdown. */
 const $avatars = atom([])
 const $fLiving = atom('25')
+const $fClockZone = atom('Europe/Berlin')
+const $fClockFormat = atom('24')
+const $fClockDate = atom(true)
+const $fClockSeconds = atom(false)
+const $photo = atom('')
 const $avatarKey = atom(0)
 let pluginCtx = null
 
@@ -199,7 +204,9 @@ function sendSceneInit() {
     einrichtung: { items: $layout.get() },
     aktionen: sceneCtx.aktionen,
     avatar: avatarName,
-    avatarFile: av && av.file ? av.file : ''
+    avatarFile: av && av.file ? av.file : '',
+    clocks: cfg.clocks || {},
+    photo: $photo.get() || ''
   })
   sceneReady = true
   $sceneStatus.set(tr('building'))
@@ -237,6 +244,7 @@ async function loadBootstrap(ctx) {
     if (Array.isArray(b.avatars)) $avatars.set(b.avatars)
     $layout.set((b.layout || []).map((it) => ({ key: it.key, x: it.x, z: it.z, yaw: it.yaw || 0 })))
     $settings.set(b.settings || {})
+    $photo.set(String(b.photo || ''))
     refreshRoomInfo()
     const ttsCfg = (b.settings && b.settings.tts) || {}
     if (ttsCfg.muted === true) $mutedAgent.set(true)
@@ -669,6 +677,7 @@ function stopSpeech() {
   }
   speechAudioUrl = ''
   ttsUrl = ''
+  postScene({ t: 'cmd', name: 'lips', value: false })
   if ($phase.get() === 'speaking') {
     $phase.set('idle')
     postScene({ t: 'phase', value: 'idle' })
@@ -867,6 +876,10 @@ async function speak(text, opts) {
   if (!sentences.length) return
   stopSpeech()
   const epoch = speechEpoch
+  const setLips = (on) => {
+    if (interim) postScene({ t: 'cmd', name: 'lips', value: !!on })
+  }
+  if (interim) setLips(true)
   const errMsg = (e) => {
     if (epoch === speechEpoch && !stale()) {
       $voiceMsg.set(tr('ttsErr') + String(e && e.message ? e.message : e))
@@ -881,6 +894,7 @@ async function speak(text, opts) {
     const url = await pending
     if (epoch !== speechEpoch || stale()) {
       if (url) URL.revokeObjectURL(url)
+      setLips(false)
       return
     }
     if (!url) break
@@ -901,10 +915,12 @@ async function speak(text, opts) {
     if (speechAudioUrl === url) speechAudioUrl = ''
     if (epoch !== speechEpoch || stale()) {
       if (nextUrl) nextUrl.then((u) => u && URL.revokeObjectURL(u))
+      setLips(false)
       return
     }
     pending = nextUrl
   }
+  setLips(false)
   if (!interim && epoch === speechEpoch && !stale() && $phase.get() === 'speaking') {
     $phase.set('idle')
     postScene({ t: 'phase', value: 'idle' })
@@ -1322,18 +1338,61 @@ function SettingsPanel() {
   const fAvatar = useValue($fAvatar)
   const avatars = useValue($avatars)
   const fLiving = useValue($fLiving)
+  const fClockZone = useValue($fClockZone)
+  const fClockFormat = useValue($fClockFormat)
+  const fClockDate = useValue($fClockDate)
+  const fClockSeconds = useValue($fClockSeconds)
+  const zones = (() => {
+    try {
+      const list = typeof Intl !== 'undefined' && Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : []
+      return list && list.length ? list : ['Europe/Berlin', 'UTC']
+    } catch {
+      return ['Europe/Berlin', 'UTC']
+    }
+  })()
+  const pickPhoto = (e) => {
+    const f = e && e.target && e.target.files && e.target.files[0]
+    if (!f) return
+    const rd = new FileReader()
+    rd.onload = () => {
+      const dataUrl = String(rd.result || '')
+      if (!dataUrl) return
+      pluginCtx
+        .rest('/photo', { method: 'PUT', body: { dataUrl } })
+        .then((r) => {
+          const url = (r && r.photo) || dataUrl
+          $photo.set(url)
+          postScene({ t: 'cmd', name: 'media', value: { photo: url } })
+          $settingsMsg.set(tr('saved'))
+        })
+        .catch((err) => $settingsMsg.set(tr('errorPrefix') + String(err && err.message ? err.message : err)))
+    }
+    rd.readAsDataURL(f)
+    e.target.value = ''
+  }
 
   useEffect(() => {
     const c = $settings.get() || {}
     $fAvatar.set(String(c.avatar || 'herman'))
     $fLiving.set(String(c.living_idle_seconds || 25))
+    const cl = c.clocks || {}
+    $fClockZone.set(String(cl.zone || 'Europe/Berlin'))
+    $fClockFormat.set(String(cl.format || '24'))
+    $fClockDate.set(cl.date !== false)
+    $fClockSeconds.set(!!cl.seconds)
   }, [])
 
   const save = () => {
     const prev = $settings.get() || {}
     const body = {
       avatar: String($fAvatar.get() || 'herman'),
-      living_idle_seconds: Math.max(5, Math.min(3600, Number($fLiving.get()) || 25))
+      living_idle_seconds: Math.max(5, Math.min(3600, Number($fLiving.get()) || 25)),
+      clocks: {
+        zone: String($fClockZone.get() || 'Europe/Berlin'),
+        format: String($fClockFormat.get() || '24'),
+        date: !!$fClockDate.get(),
+        seconds: !!$fClockSeconds.get()
+      }
     }
     pluginCtx
       .rest('/settings', { method: 'PUT', body })
@@ -1344,6 +1403,7 @@ function SettingsPanel() {
         }
         $settings.set(r.settings)
         if (body.avatar && body.avatar !== (prev.avatar || 'herman')) $avatarKey.set($avatarKey.get() + 1)
+        postScene({ t: 'cmd', name: 'clocks', value: body.clocks })
         $settingsMsg.set(tr('saved'))
       })
       .catch((e) => $settingsMsg.set(tr('errorPrefix') + String(e && e.message ? e.message : e)))
@@ -1397,6 +1457,58 @@ function SettingsPanel() {
             style: inp,
             value: fLiving,
             onChange: (e) => $fLiving.set(e.target.value)
+          })
+        ]
+      }),
+      jsxs('label', {
+        children: [
+          jsx('div', { style: lbl, children: t('clockZone') }),
+          jsx('select', {
+            id: 'nook-set-clock-zone',
+            style: sel,
+            value: fClockZone,
+            onChange: (e) => $fClockZone.set(e.target.value),
+            children: (zones.includes(fClockZone) ? zones : [fClockZone, ...zones]).map((z) =>
+              jsx('option', { value: z, children: z.replace(/_/g, ' ') }, z)
+            )
+          })
+        ]
+      }),
+      jsxs('div', {
+        style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' },
+        children: [
+          jsxs('label', {
+            style: { display: 'flex', gap: 4, alignItems: 'center' },
+            children: [
+              jsx('input', { type: 'checkbox', checked: fClockFormat === '12', onChange: (e) => $fClockFormat.set(e.target.checked ? '12' : '24') }),
+              jsx('span', { children: t('clock12') })
+            ]
+          }),
+          jsxs('label', {
+            style: { display: 'flex', gap: 4, alignItems: 'center' },
+            children: [
+              jsx('input', { type: 'checkbox', checked: !!fClockDate, onChange: (e) => $fClockDate.set(e.target.checked) }),
+              jsx('span', { children: t('clockDate') })
+            ]
+          }),
+          jsxs('label', {
+            style: { display: 'flex', gap: 4, alignItems: 'center' },
+            children: [
+              jsx('input', { type: 'checkbox', checked: !!fClockSeconds, onChange: (e) => $fClockSeconds.set(e.target.checked) }),
+              jsx('span', { children: t('clockSeconds') })
+            ]
+          })
+        ]
+      }),
+      jsxs('label', {
+        children: [
+          jsx('div', { style: lbl, children: t('framePhoto') }),
+          jsx('input', {
+            id: 'nook-set-photo',
+            type: 'file',
+            accept: 'image/*',
+            style: sel,
+            onChange: pickPhoto
           })
         ]
       }),
@@ -2241,7 +2353,7 @@ function stopLiving() {
 }
 
 /* 'roam' = zufälliger freier Punkt im Raum (kein Anker) — wahlloses Umherwandern */
-const LIVING_PLACES = ['window', 'stove', 'bed', 'files', 'dining', 'roam']
+const LIVING_PLACES = ['window', 'stove', 'bed', 'files', 'fridge', 'dining', 'roam']
 
 function sleepStation() {
   return (($settings.get() || {}).avatar || 'herman') === 'hermobot' ? 'dock' : 'bed'
@@ -2485,6 +2597,9 @@ function bindEvents(ctx) {
         sendEmote(value || 'wave')
       } else if (cmd === 'wave') {
         sendEmote('wave')
+      } else if (cmd === 'gesture') {
+        halt()
+        postScene({ t: 'cmd', name: 'gesture', value })
       }
     })
   )
@@ -2603,6 +2718,11 @@ export default {
         save: 'Save',
         roomEditOpen: 'Edit room (floor plan)',
         settingsHint: 'STT/TTS: Hermes config (stt.* / tts.*), room layout via floor plan.',
+        clockZone: 'Wall clocks: time zone',
+        clock12: '12-hour format',
+        clockDate: 'Show date',
+        clockSeconds: 'Show seconds',
+        framePhoto: 'Picture frame photo',
         saved: 'saved ✓',
         saveFailedPrefix: 'Save failed: ',
         floorPlan: 'Floor plan',
@@ -2678,6 +2798,11 @@ export default {
         save: 'Speichern',
         roomEditOpen: 'Raum einrichten (Grundriss)',
         settingsHint: 'STT/TTS: Hermes-Config (stt.* / tts.*), Raum-Layout per Grundriss.',
+        clockZone: 'Wanduhren: Zeitzone',
+        clock12: '12-Stunden-Format',
+        clockDate: 'Datum anzeigen',
+        clockSeconds: 'Sekunden anzeigen',
+        framePhoto: 'Foto für Bilderrahmen',
         saved: 'gespeichert ✓',
         saveFailedPrefix: 'Speichern fehlgeschlagen: ',
         floorPlan: 'Grundriss',
