@@ -2,7 +2,7 @@
 
 All notable changes to Hermes Nook. Versions follow the plugin manifest (`plugin.yaml`).
 
-## 0.4.8 — in development (after 0.4.7)
+## 0.4.8
 
 ### Added
 - TV is off by default, even when a video file is present (`tv on/off` command, `nook_scene tv on|off`)
