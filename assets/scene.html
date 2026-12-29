@@ -196,6 +196,7 @@ let photoTex = null
 let videoEl = null
 let videoTex = null
 let tvOn = true
+let lastVideoSrc = ''
 const CLOCK_DEFAULTS = { zone: 'Europe/Berlin', format: '24', date: true, seconds: false }
 state.clocks = { ...CLOCK_DEFAULTS }
 state.lips = false
@@ -1358,19 +1359,18 @@ function updateClocks(force) {
 function setTvPower(on) {
   tvOn = !!on
   if (!tvOn) {
-    if (videoEl) { try { videoEl.pause() } catch {} }
+    if (videoEl) {
+      try { videoEl.pause() } catch {}
+      try { videoEl.removeAttribute('src'); videoEl.load() } catch {}
+      videoEl = null
+    }
     if (videoTex) videoTex.dispose()
     videoTex = null
-  } else if (videoEl && videoEl.src) {
-    try { videoEl.play() } catch {}
-    if (!videoTex) {
-      videoTex = new THREE.VideoTexture(videoEl)
-      videoTex.flipY = false
-      videoTex.colorSpace = THREE.SRGBColorSpace
-      videoTex.needsUpdate = true
-    }
+    applyMediaMaterials()
+    return
   }
-  applyMediaMaterials()
+  if (lastVideoSrc) void setVideo(lastVideoSrc)
+  else applyMediaMaterials()
 }
 
 function applyMediaMaterials() {
@@ -1418,6 +1418,7 @@ async function setPhoto(dataUrl) {
 
 async function setVideo(dataUrl) {
   const src = String(dataUrl || '')
+  lastVideoSrc = src
   if (!src) {
     if (videoEl) {
       try { videoEl.pause() } catch {}
@@ -1617,6 +1618,19 @@ async function build(modules, einrichtung, aktionen, avatarName, avatarFileHint)
    per Zufall gedehnt/versetzt und mit Cooldown gespielt. */
 const FREE_GESTURES = ['Ponder']
 const EMOTE_BODY = { wave: 'Wave', clap: 'Clap', cheer: 'Cheer', laugh: 'Laugh', bellyrub: 'BellyRub', 'belly-rub': 'BellyRub', ponder: 'Ponder' }
+const FREE_STAND_BONES = {
+  Becken: [0.012, 0.025, 0.01],
+  Brust: [0.02, 0.03, 0.01],
+  Hals: [0.025, 0.07, 0.02],
+  Kopf: [0.035, 0.16, 0.03],
+  OberarmL: [0.045, 0.05, 0.035],
+  OberarmR: [0.045, 0.05, 0.035],
+  UnterarmL: [0.05, 0.04, 0.03],
+  UnterarmR: [0.05, 0.04, 0.03],
+  HandL: [0.035, 0.045, 0.025],
+  HandR: [0.035, 0.045, 0.025]
+}
+const freeIdle = { bones: [], amps: [], base: [], cur: [], from: [], target: [], moveAt: 0, moveDur: 1, nextAt: 0 }
 const freeAddActions = new Map()
 const freeStand = {
   active: false,
@@ -1631,7 +1645,9 @@ const freeStand = {
 }
 
 function poseFreeStand(fadeIn = 0) {
-  const base = actions['Sit']
+  /* BellyRub/Sit stehen mit locker haengenden Armen im ersten Frame —
+     BellyRub@0 ist die entspanntere Standpose (Arme tiefer/gerader). */
+  const base = actions['BellyRub'] || actions['Sit']
   if (!base) return null
   base.stopFading()
   base.reset()
@@ -1697,6 +1713,22 @@ function startFreeStanding() {
   freeStand.stand = poseFreeStand(0)
   freeStand.nextAt = clock.elapsedTime + 1.2 + Math.random() * 2.4
   freeStand.cleanupAt = 0
+  /* Basis-Quaternions fuer die leichte prozedurale Stehbewegung */
+  freeIdle.bones = []; freeIdle.amps = []; freeIdle.base = []
+  freeIdle.cur = []; freeIdle.from = []; freeIdle.target = []
+  for (const [name, amp] of Object.entries(FREE_STAND_BONES)) {
+    const bone = boneByNorm.get(name)
+    if (!bone) continue
+    freeIdle.bones.push(bone)
+    freeIdle.amps.push(amp)
+    freeIdle.base.push(bone.quaternion.clone())
+    freeIdle.cur.push([0, 0, 0])
+    freeIdle.from.push([0, 0, 0])
+    freeIdle.target.push([0, 0, 0])
+  }
+  freeIdle.moveAt = clock.elapsedTime
+  freeIdle.moveDur = 0.01
+  freeIdle.nextAt = clock.elapsedTime + 2 + Math.random() * 4
   report()
 }
 
@@ -1747,8 +1779,42 @@ function startFreeGesture(now) {
   report()
 }
 
+function updateFreeStandIdle(t) {
+  if (!freeStand.active || !freeIdle.bones.length) return
+  if (t >= freeIdle.nextAt) {
+    for (let i = 0; i < freeIdle.bones.length; i++) {
+      freeIdle.from[i] = freeIdle.cur[i].slice()
+      const amp = freeIdle.amps[i]
+      freeIdle.target[i] = [
+        (Math.random() * 2 - 1) * amp[0],
+        (Math.random() * 2 - 1) * amp[1],
+        (Math.random() * 2 - 1) * amp[2]
+      ]
+    }
+    freeIdle.moveAt = t
+    freeIdle.moveDur = 1.0 + Math.random() * 2.0
+    freeIdle.nextAt = t + freeIdle.moveDur + 2.0 + Math.random() * 4.5
+  }
+  let p = (t - freeIdle.moveAt) / freeIdle.moveDur
+  p = Math.max(0, Math.min(1, p))
+  const sm = p * p * (3 - 2 * p)
+  for (let i = 0; i < freeIdle.bones.length; i++) {
+    const bone = freeIdle.bones[i]
+    const cur = freeIdle.cur[i]
+    for (let k = 0; k < 3; k++) cur[k] = freeIdle.from[i][k] + (freeIdle.target[i][k] - freeIdle.from[i][k]) * sm
+    let x = cur[0], y = cur[1], z = cur[2]
+    const nm = String(bone.name || '')
+    if (nm === 'Brust') x += Math.sin(t * 0.95) * 0.01
+    else if (nm === 'Kopf') { x += Math.sin(t * 0.45 + 0.6) * 0.012; y += Math.sin(t * 0.27 + 1.1) * 0.03 }
+    _pe.set(x, y, z, 'XYZ')
+    _pq.setFromEuler(_pe)
+    bone.quaternion.copy(freeIdle.base[i]).multiply(_pq)
+  }
+}
+
 function updateFreeStanding(t) {
   if (!freeStand.active || state.station !== 'roam') return
+  if (!freeStand.gesture) updateFreeStandIdle(t)
   if (freeStand.gesture) {
     if (t >= freeStand.endsAt) {
       const g = freeStand.gesture

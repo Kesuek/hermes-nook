@@ -547,6 +547,11 @@ class PackIntegrationTest(unittest.TestCase):
         dist = max(max(abs(x - y) for x, y in zip(a[k], b[k])) for k in set(a) & set(b))
         self.assertLess(dist, 0.06, f"StandUp@2.9 should end in the standing Sit@0 pose ({dist})")
 
+    def test_free_stand_relaxed_pose(self):
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        for needle in ("FREE_STAND_BONES", "updateFreeStandIdle", "actions['BellyRub'] || actions['Sit']", "lastVideoSrc"):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
