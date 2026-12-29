@@ -392,6 +392,7 @@ async def bootstrap() -> dict:
         "room": settings.get("room") or "",
         "avatars": _avatar_choices(),
         "photo": _photo_payload(),
+        "media": _media_all(),
     }
 
 
@@ -524,20 +525,120 @@ async def asset(name: str = Query(..., min_length=1, max_length=120)) -> dict:
 # ---------------------------------------------------------------------------
 
 _MEDIA_TYPES = {"photo": ("photo.json", 8 * 1024 * 1024), "video": ("video.json", 32 * 1024 * 1024)}
+_MEDIA_MODULES = {"PictureFrame": {"seconds": 6}, "Television": {"seconds": 5}}
+_MAX_IMAGE = 8 * 1024 * 1024
+_MAX_VIDEO = 24 * 1024 * 1024
+_MAX_PLAYLIST_BYTES = 48 * 1024 * 1024
+_MAX_MEDIA_ITEMS = 24
 
 
 def _media_dir() -> Path:
     return _hermes_home() / "plugin-data" / PLUGIN_ID / "media"
 
 
-def _photo_payload() -> str:
-    """Stored picture-frame photo as a data URL ('' when none was chosen yet)."""
+def _media_kind(data_url: str) -> str:
+    if data_url.startswith("data:image/"):
+        return "image"
+    if data_url.startswith("data:video/"):
+        return "video"
+    return ""
+
+
+def _clean_media_playlist(raw, module: str) -> dict:
+    """Validate a wall media playlist: images + videos with a slide interval in seconds.
+    Images advance every ``seconds``; videos play to the end and the next item follows."""
+    default_seconds = _MEDIA_MODULES.get(module, {}).get("seconds", 5)
+    out = {"seconds": default_seconds, "items": []}
+    if not isinstance(raw, dict):
+        return out
     try:
-        meta = json.loads((_media_dir() / "photo.json").read_text(encoding="utf-8"))
-        if isinstance(meta, dict) and isinstance(meta.get("dataUrl"), str):
-            return meta["dataUrl"]
-    except Exception:
+        sec = float(raw.get("seconds", default_seconds))
+        out["seconds"] = max(1, min(300, int(round(sec)) if sec == int(sec) else round(sec, 1)))
+    except (TypeError, ValueError):
         pass
+    items = raw.get("items")
+    if not isinstance(items, list):
+        return out
+    total = 0
+    for it in items[:_MAX_MEDIA_ITEMS]:
+        if not isinstance(it, dict):
+            continue
+        data = it.get("dataUrl")
+        if not isinstance(data, str) or not data:
+            continue
+        kind = _media_kind(data)
+        if not kind:
+            continue
+        limit = _MAX_IMAGE if kind == "image" else _MAX_VIDEO
+        if len(data) > limit:
+            raise HTTPException(status_code=413, detail=f"{kind} too large")
+        total += len(data)
+        if total > _MAX_PLAYLIST_BYTES:
+            raise HTTPException(status_code=413, detail="media playlist too large (max 48 MB)")
+        name = it.get("name")
+        name = name[:120] if isinstance(name, str) and name.strip() else f"{kind} {len(out['items']) + 1}"
+        out["items"].append({"kind": kind, "name": name, "dataUrl": data})
+    return out
+
+
+def _media_path(module: str) -> Path:
+    return _media_dir() / f"{module}.json"
+
+
+def _legacy_media_item(name: str, module: str) -> dict | None:
+    """Seed playlists from the old single-photo / single-video files."""
+    legacy = "photo.json" if module == "PictureFrame" else "video.json" if module == "Television" else ""
+    if not legacy:
+        return None
+    try:
+        meta = json.loads((_media_dir() / legacy).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    data = meta.get("dataUrl") if isinstance(meta, dict) else None
+    if isinstance(data, str) and data:
+        kind = _media_kind(data)
+        if kind:
+            return {"kind": kind, "name": "image" if kind == "image" else "video", "dataUrl": data}
+    return None
+
+
+def _media_playlist(module: str) -> dict:
+    module = module if module in _MEDIA_MODULES else "PictureFrame"
+    default_seconds = _MEDIA_MODULES[module]["seconds"]
+    try:
+        raw = json.loads(_media_path(module).read_text(encoding="utf-8"))
+        return _clean_media_playlist(raw, module)
+    except (OSError, ValueError, TypeError):
+        pass
+    except HTTPException:
+        pass
+    seed = _legacy_media_item(module, module)
+    return {"seconds": default_seconds, "items": [seed] if seed else []}
+
+
+def _media_all() -> dict:
+    return {m: _media_playlist(m) for m in _MEDIA_MODULES}
+
+
+def _write_media(module: str, playlist: dict) -> None:
+    d = _media_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    _media_path(module).write_text(json.dumps(playlist), encoding="utf-8")
+
+
+def _photo_payload() -> str:
+    """First picture-frame image as a data URL ('' when none was chosen yet) — legacy view."""
+    for it in _media_playlist("PictureFrame")["items"]:
+        if it.get("kind") == "image":
+            return it["dataUrl"]
+    return ""
+
+
+def _video_payload() -> str:
+    """First TV video as a data URL ('' when none was chosen yet) — legacy view."""
+    for it in _media_playlist("Television")["items"]:
+        if it.get("kind") == "video":
+            return it["dataUrl"]
     return ""
 
 
@@ -553,23 +654,14 @@ async def put_photo(payload: dict = Body(...)) -> dict:
         data = ""
     if not isinstance(data, str) or not data.startswith("data:image/"):
         raise HTTPException(status_code=400, detail="dataUrl must be an image data URL")
-    if len(data) > _MEDIA_TYPES["photo"][1]:
+    if len(data) > _MAX_IMAGE:
         raise HTTPException(status_code=413, detail="image too large (max 6 MB)")
-    d = _media_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    (d / "photo.json").write_text(json.dumps({"dataUrl": data}), encoding="utf-8")
+    cur = _media_playlist("PictureFrame")
+    items = [it for it in cur["items"] if it.get("kind") != "image"]
+    items.insert(0, {"kind": "image", "name": "image", "dataUrl": data}) if data else None
+    pl = _clean_media_playlist({"seconds": cur.get("seconds", 6), "items": items}, "PictureFrame")
+    _write_media("PictureFrame", pl)
     return {"ok": True, "photo": data}
-
-
-def _video_payload() -> str:
-    """Stored TV video as a data URL ('' when none was chosen yet)."""
-    try:
-        meta = json.loads((_media_dir() / "video.json").read_text(encoding="utf-8"))
-        if isinstance(meta, dict) and isinstance(meta.get("dataUrl"), str):
-            return meta["dataUrl"]
-    except Exception:
-        pass
-    return ""
 
 
 @_router.get("/video")
@@ -584,12 +676,36 @@ async def put_video(payload: dict = Body(...)) -> dict:
         data = ""
     if not isinstance(data, str) or (data and not data.startswith("data:video/")):
         raise HTTPException(status_code=400, detail="dataUrl must be a video data URL")
-    if len(data) > _MEDIA_TYPES["video"][1]:
+    if len(data) > _MAX_VIDEO:
         raise HTTPException(status_code=413, detail="video too large (max 24 MB)")
-    d = _media_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    (d / "video.json").write_text(json.dumps({"dataUrl": data}), encoding="utf-8")
+    cur = _media_playlist("Television")
+    items = [it for it in cur["items"] if it.get("kind") != "video"]
+    if data:
+        items.insert(0, {"kind": "video", "name": "video", "dataUrl": data})
+    pl = _clean_media_playlist({"seconds": cur.get("seconds", 5), "items": items}, "Television")
+    _write_media("Television", pl)
     return {"ok": True, "video": data}
+
+
+@_router.get("/media")
+async def get_media() -> dict:
+    return {"media": _media_all()}
+
+
+@_router.get("/media/{module}")
+async def get_media_one(module: str) -> dict:
+    if module not in _MEDIA_MODULES:
+        raise HTTPException(status_code=404, detail="unknown media module")
+    return {"module": module, "playlist": _media_playlist(module)}
+
+
+@_router.put("/media/{module}")
+async def put_media_one(module: str, payload: dict = Body(...)) -> dict:
+    if module not in _MEDIA_MODULES:
+        raise HTTPException(status_code=404, detail="unknown media module")
+    playlist = _clean_media_playlist(payload, module)
+    _write_media(module, playlist)
+    return {"ok": True, "module": module, "playlist": playlist}
 
 
 @_router.get("/health")

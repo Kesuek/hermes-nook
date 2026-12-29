@@ -108,6 +108,10 @@ const $fLightSpread = atom('48')
 const $fLightTint = atom('#32cfff')
 const $photo = atom('')
 const $video = atom('')
+const $media = atom({
+  PictureFrame: { seconds: 6, items: [] },
+  Television: { seconds: 5, items: [] }
+})
 const $avatarKey = atom(0)
 let pluginCtx = null
 
@@ -222,6 +226,10 @@ function sendSceneInit() {
     clocks: cfg.clocks || {},
     photo: $photo.get() || '',
     video: $video.get() || '',
+    media: {
+      frame: ($media.get() || {}).PictureFrame || { seconds: 6, items: [] },
+      tv: ($media.get() || {}).Television || { seconds: 5, items: [] }
+    },
     lights: cfg.lights || {}
   })
   sceneReady = true
@@ -261,14 +269,35 @@ async function loadBootstrap(ctx) {
     $layout.set((b.layout || []).map((it) => ({ key: it.key, x: it.x, z: it.z, yaw: it.yaw || 0 })))
     $settings.set(b.settings || {})
     $photo.set(String(b.photo || ''))
-    pluginCtx
-      .rest('/video')
-      .then((r) => {
-        const v = String((r && r.video) || '')
-        $video.set(v)
-        if (v && sceneReady) postScene({ t: 'cmd', name: 'media', value: { video: v } })
-      })
-      .catch(() => {})
+    const applyMedia = (media) => {
+      const norm = {
+        PictureFrame: { seconds: 6, items: [], ...(media && media.PictureFrame ? media.PictureFrame : {}) },
+        Television: { seconds: 5, items: [], ...(media && media.Television ? media.Television : {}) }
+      }
+      $media.set(norm)
+      const firstImg = (norm.PictureFrame.items || []).find((it) => it && it.kind === 'image')
+      const firstVid = (norm.Television.items || []).find((it) => it && it.kind === 'video')
+      if (firstImg) $photo.set(String(firstImg.dataUrl || ''))
+      if (firstVid) $video.set(String(firstVid.dataUrl || ''))
+      if (sceneReady) postScene({ t: 'cmd', name: 'media', value: { frame: norm.PictureFrame, tv: norm.Television } })
+    }
+    if (b.media && typeof b.media === 'object') {
+      applyMedia(b.media)
+    } else {
+      pluginCtx
+        .rest('/media')
+        .then((r) => applyMedia((r && r.media) || {}))
+        .catch(() => {
+          pluginCtx
+            .rest('/video')
+            .then((r) => {
+              const v = String((r && r.video) || '')
+              $video.set(v)
+              if (v && sceneReady) postScene({ t: 'cmd', name: 'media', value: { video: v } })
+            })
+            .catch(() => {})
+        })
+    }
     refreshRoomInfo()
     const ttsCfg = (b.settings && b.settings.tts) || {}
     if (ttsCfg.muted === true) $mutedAgent.set(true)
@@ -1623,7 +1652,6 @@ function SettingsPanel() {
         seconds: !!$fClockSeconds.get()
       },
       lights: {
-        ...$finish.get(),
         on: !!$fLightOn.get(),
         multi: !!$fLightMulti.get(),
         power: Math.max(0, Math.min(300, Number($fLightPower.get()) || 0)),
@@ -1781,74 +1809,6 @@ function SettingsPanel() {
             type: 'range', min: 5, max: 130, step: 1, style: inp,
             value: fLightSpread,
             onChange: (e) => $fLightSpread.set(e.target.value)
-          })
-        ]
-      }),
-      jsx('div', { style: lbl, children: t('roomFinish') }),
-      jsxs('div', {
-        style: { display: 'flex', flexWrap: 'wrap', gap: 12 },
-        children: ['wall', 'ceiling', ...wallKeys, ...(finish.paper === 'plain' ? [] : ['ink'])].map((key) =>
-          jsxs('label', {
-            style: { display: 'flex', gap: 6, alignItems: 'center' },
-            children: [
-              jsx('input', { type: 'color', value: finish[key] || '#fff9ec', onChange: (e) => changeFinish(key, e.target.value) }),
-              t('finish_' + key)
-            ]
-          }, key)
-        )
-      }),
-      jsxs('label', {
-        children: [
-          jsx('div', { style: lbl, children: t('paperLabel') }),
-          jsx('select', {
-            style: inp,
-            value: finish.paper,
-            onChange: (e) => changeFinish('paper', e.target.value),
-            children: ['strokes', 'plain', 'linen', 'stripes', 'deco', 'leaves', 'diamonds'].map((id) =>
-              jsx('option', { value: id, children: t('paper_' + id) }, id)
-            )
-          })
-        ]
-      }),
-      finish.paper !== 'plain'
-        ? jsxs('label', {
-            children: [
-              jsx('div', { style: lbl, children: t('paperSize') + ' · ' + finish.paperSize + ' cm' }),
-              jsx('input', {
-                type: 'range', min: 20, max: 200, step: 5, style: inp,
-                value: finish.paperSize,
-                onChange: (e) => changeFinish('paperSize', Number(e.target.value))
-              })
-            ]
-          })
-        : null,
-      jsx('button', {
-        type: 'button',
-        className: 'hn-btn',
-        onClick: () => $finish.set(resetFinish()),
-        children: t('finishReset')
-      }),
-      jsxs('label', {
-        children: [
-          jsx('div', { style: lbl, children: t('framePhoto') }),
-          jsx('input', {
-            id: 'nook-set-photo',
-            type: 'file',
-            accept: 'image/*',
-            style: sel,
-            onChange: pickPhoto
-          })
-        ]
-      }),
-      jsxs('label', {
-        children: [
-          jsx('div', { style: lbl, children: t('tvVideo') }),
-          jsx('input', {
-            id: 'nook-set-video',
-            type: 'file',
-            accept: 'video/*',
-            style: sel,
-            onChange: pickVideo
           })
         ]
       }),
@@ -2019,9 +1979,13 @@ function RoomEditor() {
   const msg = useValue($layoutMsg)
   const roomInfo = useValue($roomInfo)
   const newRoom = useValue($newRoom)
+  const finish = useValue($finish)
+  const mediaCfg = useValue($media)
 
   useEffect(() => {
     if (!roomInfo.active) refreshRoomInfo()
+    const li = (($settings.get() || {}).lights) || {}
+    $finish.set(Object.fromEntries(Object.entries({ ...finishDefaults, ...allWalls(li.wall || finishDefaults.wall) }).map(([k, v]) => [k, li[k] ?? v])))
   }, [])
 
   const issues = layoutIssues(items, defs)
@@ -2077,17 +2041,93 @@ function RoomEditor() {
     if (msgKey) $layoutMsg.set(tr(msgKey))
   }
 
+  const saveFinish = () =>
+    pluginCtx
+      .rest('/settings', { method: 'PUT', body: { lights: { ...finish } } })
+      .then((r) => {
+        if (r && r.settings) {
+          $settings.set(r.settings)
+          postScene({ t: 'cmd', name: 'lights', value: r.settings.lights || finish })
+        }
+      })
+      .catch((e) => $layoutMsg.set(tr('saveFailedPrefix') + String(e && e.message ? e.message : e)))
+
   const save = () => {
     const clean = cleanItems()
     const name = roomInfo.active || 'Living Room'
-    pluginCtx
-      .rest('/rooms', { method: 'PUT', body: { name, layout: clean } })
+    saveFinish()
+      .then(() => pluginCtx.rest('/rooms', { method: 'PUT', body: { name, layout: clean } }))
       .then((res) => {
         applyRoomInfo(res)
         $layoutMsg.set(tr('saved'))
         postScene({ t: 'layout', items: clean })
       })
       .catch((e) => $layoutMsg.set(tr('saveFailedPrefix') + String(e && e.message ? e.message : e)))
+  }
+
+  const changeFinish = (key, value) => {
+    const next = { ...$finish.get(), ...(key === 'wall' ? allWalls(value) : {}), [key]: value }
+    $finish.set(next)
+    const cur = (($settings.get() || {}).lights) || {}
+    postScene({ t: 'cmd', name: 'lights', value: { ...cur, ...next } })
+  }
+
+  const applyMedia = (moduleKey, next) => {
+    const norm = {
+      seconds: Math.max(1, Math.min(300, Number(next && next.seconds) || (moduleKey === 'PictureFrame' ? 6 : 5))),
+      items: Array.isArray(next && next.items) ? next.items : []
+    }
+    const merged = { ...($media.get() || {}), [moduleKey]: norm }
+    $media.set(merged)
+    postScene({ t: 'cmd', name: 'media', value: { frame: merged.PictureFrame, tv: merged.Television } })
+    pluginCtx
+      .rest('/media/' + encodeURIComponent(moduleKey), { method: 'PUT', body: norm })
+      .then((r) => {
+        const pl = (r && r.playlist) || norm
+        const m = { ...($media.get() || {}), [moduleKey]: pl }
+        $media.set(m)
+        postScene({ t: 'cmd', name: 'media', value: { frame: m.PictureFrame, tv: m.Television } })
+        $layoutMsg.set(tr('saved'))
+      })
+      .catch((e) => $layoutMsg.set(tr('saveFailedPrefix') + String(e && e.message ? e.message : e)))
+  }
+
+  const addMediaFiles = (moduleKey, fileList) => {
+    const files = Array.from(fileList || [])
+    if (!files.length) return
+    Promise.all(
+      files.map((f) => new Promise((resolve, reject) => {
+        const rd = new FileReader()
+        rd.onload = () => resolve({
+          kind: String(f.type || '').startsWith('video/') ? 'video' : 'image',
+          name: String(f.name || 'media'),
+          dataUrl: String(rd.result || '')
+        })
+        rd.onerror = () => reject(new Error('read failed'))
+        rd.readAsDataURL(f)
+      }))
+    )
+      .then((added) => {
+        const cur = ($media.get() || {})[moduleKey] || { seconds: moduleKey === 'PictureFrame' ? 6 : 5, items: [] }
+        applyMedia(moduleKey, { seconds: cur.seconds, items: [...(cur.items || []), ...added].slice(-24) })
+      })
+      .catch((e) => $layoutMsg.set(tr('saveFailedPrefix') + String(e && e.message ? e.message : e)))
+  }
+
+  const removeMediaItem = (moduleKey, index) => {
+    const cur = ($media.get() || {})[moduleKey] || { seconds: moduleKey === 'PictureFrame' ? 6 : 5, items: [] }
+    applyMedia(moduleKey, { seconds: cur.seconds, items: (cur.items || []).filter((_, i) => i !== index) })
+  }
+
+  const moveMediaItem = (moduleKey, index, dir) => {
+    const cur = ($media.get() || {})[moduleKey] || { seconds: moduleKey === 'PictureFrame' ? 6 : 5, items: [] }
+    const items = [...(cur.items || [])]
+    const j = index + dir
+    if (j < 0 || j >= items.length) return
+    const tmp = items[index]
+    items[index] = items[j]
+    items[j] = tmp
+    applyMedia(moduleKey, { seconds: cur.seconds, items })
   }
 
   const saveAs = () => {
@@ -2345,6 +2385,57 @@ function RoomEditor() {
                   })
                 ]
               }),
+              jsxs('div', {
+                style: { borderTop: '1px solid var(--ui-stroke-secondary)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 },
+                children: [
+                  jsx('div', { style: { fontWeight: 600 }, children: t('roomFinish') }),
+                  jsxs('div', {
+                    style: { display: 'flex', flexWrap: 'wrap', gap: 8 },
+                    children: ['wall', 'ceiling', ...wallKeys, ...(finish.paper === 'plain' ? [] : ['ink'])].map((key) =>
+                      jsxs('label', {
+                        style: { display: 'flex', gap: 4, alignItems: 'center' },
+                        children: [
+                          jsx('input', { type: 'color', value: finish[key] || '#fff9ec', onChange: (e) => changeFinish(key, e.target.value) }),
+                          jsx('span', { children: t('finish_' + key) })
+                        ]
+                      }, 'rf-' + key)
+                    )
+                  }),
+                  jsxs('label', {
+                    style: { display: 'flex', gap: 6, alignItems: 'center' },
+                    children: [
+                      jsx('span', { children: t('paperLabel') }),
+                      jsx('select', {
+                        style: selStyle,
+                        value: finish.paper,
+                        onChange: (e) => changeFinish('paper', e.target.value),
+                        children: ['strokes', 'plain', 'linen', 'stripes', 'deco', 'leaves', 'diamonds'].map((id) =>
+                          jsx('option', { value: id, children: t('paper_' + id) }, 'rp-' + id)
+                        )
+                      })
+                    ]
+                  }),
+                  finish.paper !== 'plain'
+                    ? jsxs('label', {
+                        style: { display: 'flex', gap: 6, alignItems: 'center' },
+                        children: [
+                          jsx('span', { children: t('paperSize') + ' · ' + finish.paperSize + ' cm' }),
+                          jsx('input', {
+                            type: 'range', min: 20, max: 200, step: 5, style: { flex: '1 1 auto' },
+                            value: finish.paperSize,
+                            onChange: (e) => changeFinish('paperSize', Number(e.target.value))
+                          })
+                        ]
+                      })
+                    : null,
+                  jsx('button', {
+                    type: 'button',
+                    className: 'hn-btn hn-btn-sm',
+                    onClick: () => changeFinish('wall', finishDefaults.wall),
+                    children: t('finishReset')
+                  })
+                ]
+              }),
               selItem
                 ? jsxs('div', {
                     style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
@@ -2368,6 +2459,64 @@ function RoomEditor() {
                     ]
                   })
                 : jsx('div', { style: { opacity: 0.7 }, children: t('moveHint') }),
+              (() => {
+                if (!selItem) return null
+                const def = defs[selItem.key] || {}
+                const mcfg = def.config && def.config.media
+                if (!mcfg) return null
+                const moduleKey = selItem.key
+                const pl = (mediaCfg || {})[moduleKey] || { seconds: mcfg.seconds || 5, items: [] }
+                const items = pl.items || []
+                return jsxs('div', {
+                  style: { borderTop: '1px solid var(--ui-stroke-secondary)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 },
+                  children: [
+                    jsx('div', { style: { fontWeight: 600 }, children: mcfg.label || t('mediaLabel') }),
+                    items.length
+                      ? jsx('div', {
+                          style: { display: 'flex', flexDirection: 'column', gap: 3 },
+                          children: items.map((it, idx) =>
+                            jsxs('div', {
+                              style: { display: 'flex', gap: 4, alignItems: 'center', fontSize: 10 },
+                              children: [
+                                jsx('span', { style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: `${it.kind === 'video' ? '🎬' : '🖼'} ${it.name || (it.kind === 'video' ? 'Video' : 'Bild')}` }),
+                                jsx('button', { className: 'hn-btn hn-btn-sm', onClick: () => moveMediaItem(moduleKey, idx, -1), children: '↑' }),
+                                jsx('button', { className: 'hn-btn hn-btn-sm', onClick: () => moveMediaItem(moduleKey, idx, 1), children: '↓' }),
+                                jsx('button', { className: 'hn-btn hn-btn-sm', onClick: () => removeMediaItem(moduleKey, idx), children: '✕' })
+                              ]
+                            }, 'mi-' + idx)
+                          )
+                        })
+                      : jsx('div', { style: { opacity: 0.65 }, children: t('mediaEmpty') }),
+                    jsxs('label', {
+                      children: [
+                        jsx('div', { style: { fontSize: 10, opacity: 0.7 }, children: t('mediaAdd') }),
+                        jsx('input', {
+                          id: moduleKey === 'PictureFrame' ? 'nook-set-photo' : 'nook-set-video',
+                          type: 'file',
+                          multiple: true,
+                          accept: 'image/*,video/*',
+                          style: { fontSize: 10, maxWidth: '100%' },
+                          onChange: (e) => {
+                            addMediaFiles(moduleKey, e.target.files)
+                            e.target.value = ''
+                          }
+                        })
+                      ]
+                    }),
+                    jsxs('label', {
+                      style: { display: 'flex', gap: 6, alignItems: 'center' },
+                      children: [
+                        jsx('span', { children: t('mediaSeconds') }),
+                        jsx('input', {
+                          type: 'number', min: 1, max: 300, step: 1, style: { ...selStyle, width: 64 },
+                          value: pl.seconds || mcfg.seconds || 5,
+                          onChange: (e) => applyMedia(moduleKey, { seconds: Number(e.target.value) || mcfg.seconds || 5, items })
+                        })
+                      ]
+                    })
+                  ]
+                })
+              })(),
               jsxs('div', {
                 style: { display: 'flex', gap: 6, alignItems: 'center' },
                 children: [
@@ -3105,14 +3254,18 @@ export default {
         clock12: '12-hour format',
         clockDate: 'Show date',
         clockSeconds: 'Show seconds',
-        framePhoto: 'Picture frame photo',
-        tvVideo: 'TV video (muted loop)',
+        framePhoto: 'Pictures & videos',
+        tvVideo: 'TV playlist',
         lightStrips: 'Light strips on',
         lightMulti: 'Multicolor light',
         lightColor: 'Light color',
         lightPower: 'Brightness',
         lightSpread: 'Light spread',
         roomFinish: 'Walls and ceiling',
+        mediaLabel: 'Pictures & videos',
+        mediaEmpty: 'No media yet',
+        mediaAdd: 'Add pictures/videos',
+        mediaSeconds: 'Image duration (s)',
         finish_wall: 'All walls',
         finish_wallBack: 'Back · door',
         finish_wallFront: 'Front',
@@ -3222,6 +3375,10 @@ export default {
         lightPower: 'Helligkeit',
         lightSpread: 'Lichtbreite',
         roomFinish: 'Wände und Decke',
+        mediaLabel: 'Bilder & Videos',
+        mediaEmpty: 'Noch keine Medien',
+        mediaAdd: 'Bilder/Videos hinzufügen',
+        mediaSeconds: 'Bilddauer (Sek.)',
         finish_wall: 'Alle Wände',
         finish_wallBack: 'Hinten · Tür',
         finish_wallFront: 'Vorn',
@@ -3355,6 +3512,8 @@ export const __test = {
   $draft,
   $avatars,
   $layout,
+  $media,
+  $finish,
   $modDefs,
   meet,
   cleanForSpeech,

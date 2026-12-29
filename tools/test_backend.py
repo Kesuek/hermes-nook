@@ -562,6 +562,41 @@ class PackIntegrationTest(unittest.TestCase):
         for needle in ("surface: 'voice-live'", "startMeetReveal", "meetReveal.pending", "Technische Protokollsaetze", "speechWillSpeak"):
             self.assertIn(needle, js, needle)
 
+    def test_media_playlists_and_room_config(self):
+        aio = __import__("asyncio")
+        img = "data:image/png;base64,AAAA"
+        vid = "data:video/mp4;base64,BBBB"
+        with tempfile.TemporaryDirectory() as d:
+            orig = pa._hermes_home
+            pa._hermes_home = lambda: pathlib.Path(d)
+            try:
+                res = aio.run(pa.put_media_one("PictureFrame", {"seconds": 4, "items": [
+                    {"kind": "image", "name": "a.png", "dataUrl": img},
+                    {"kind": "video", "name": "b.mp4", "dataUrl": vid},
+                    {"kind": "image", "name": "bad", "dataUrl": "nope"},
+                ]}))
+                self.assertEqual(res["playlist"]["seconds"], 4)
+                self.assertEqual([it["kind"] for it in res["playlist"]["items"]], ["image", "video"])
+                self.assertEqual(pa._media_all()["PictureFrame"]["seconds"], 4)
+                # empty playlist stays empty (no legacy reseed)
+                aio.run(pa.put_media_one("Television", {"seconds": 3, "items": []}))
+                self.assertEqual(pa._media_playlist("Television")["items"], [])
+                with self.assertRaises(Exception):
+                    aio.run(pa.put_media_one("Unknown", {"items": []}))
+            finally:
+                pa._hermes_home = orig
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        self.assertIn("let tvOn = false", html)
+        self.assertNotIn("tvOn = true", html)
+        for needle in ("setMediaPlaylist", "advanceMedia", "el.onended", "imageOrientation: 'from-image'"):
+            self.assertIn(needle, html, needle)
+        mods = json.loads((self.ROOM / "Module.json").read_text(encoding="utf-8"))
+        self.assertIn("media", mods["PictureFrame"]["config"])
+        self.assertIn("media", mods["Television"]["config"])
+        js = (API_PATH.parent.parent / "desktop" / "plugin.js").read_text(encoding="utf-8")
+        self.assertIn("def.config.media", js)
+        self.assertIn("addMediaFiles", js)
+
 
 if __name__ == "__main__":
     unittest.main()

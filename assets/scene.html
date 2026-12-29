@@ -198,10 +198,11 @@ const boneByNorm = new Map()
 let seatedEmotes = 0
 let clockDials = []
 let mediaNodes = []
-let photoTex = null
-let videoEl = null
-let videoTex = null
-let tvOn = true
+const mediaState = {
+  photo: { playlist: [], seconds: 6, idx: 0, tex: null, el: null, timer: null, token: 0 },
+  tv: { playlist: [], seconds: 5, idx: 0, tex: null, el: null, timer: null, token: 0 }
+}
+let tvOn = false
 let lastVideoSrc = ''
 const CLOCK_DEFAULTS = { zone: 'Europe/Berlin', format: '24', date: true, seconds: false }
 state.clocks = { ...CLOCK_DEFAULTS }
@@ -1318,7 +1319,14 @@ function setupWallModule(key, root) {
     root.traverse((o) => {
       if (o.isMesh && o.name === want) {
         o.material = o.material.clone()
-        mediaNodes.push({ mesh: o, kind: key === 'PictureFrame' ? 'photo' : 'tv' })
+        let aspect = key === 'PictureFrame' ? 0.8 : 1.73
+        try {
+          if (!o.geometry.boundingBox) o.geometry.computeBoundingBox()
+          const sz = new THREE.Vector3()
+          o.geometry.boundingBox.getSize(sz)
+          if (sz.y > 0.0001 && sz.x > 0.0001) aspect = sz.x / sz.y
+        } catch {}
+        mediaNodes.push({ mesh: o, kind: key === 'PictureFrame' ? 'photo' : 'tv', aspect })
       }
     })
     applyMediaMaterials()
@@ -1421,33 +1429,22 @@ function updateClocks(force) {
   }
 }
 
-function setTvPower(on) {
-  tvOn = !!on
-  if (!tvOn) {
-    if (videoEl) {
-      try { videoEl.pause() } catch {}
-      try { videoEl.removeAttribute('src'); videoEl.load() } catch {}
-      videoEl = null
-    }
-    if (videoTex) videoTex.dispose()
-    videoTex = null
-    applyMediaMaterials()
-    return
-  }
-  if (lastVideoSrc) void setVideo(lastVideoSrc)
-  else applyMediaMaterials()
+function mediaScreenAspect(kind) {
+  for (const n of mediaNodes) if (n.kind === kind && n.aspect) return n.aspect
+  return kind === 'photo' ? 0.8 : 1.73
 }
 
 function applyMediaMaterials() {
   for (const { mesh, kind } of mediaNodes) {
     const mat = mesh.material
+    const st = mediaState[kind]
+    const activeTex = kind === 'tv' ? (tvOn ? st.tex : null) : st.tex
     if (kind === 'photo') {
-      mat.map = mat.emissiveMap = photoTex || null
-      mat.color.set(photoTex ? 0xffffff : 0x102039)
-      mat.emissive.set(photoTex ? 0xffffff : 0x000000)
+      mat.map = mat.emissiveMap = activeTex || null
+      mat.color.set(activeTex ? 0xffffff : 0x102039)
+      mat.emissive.set(activeTex ? 0xffffff : 0x000000)
       mat.emissiveIntensity = 0.38
     } else {
-      const activeTex = tvOn ? videoTex : null
       mat.map = mat.emissiveMap = activeTex || null
       mat.color.set(activeTex ? 0xffffff : 0x0b1524)
       mat.emissive.set(activeTex ? 0xffffff : 0x000000)
@@ -1457,70 +1454,140 @@ function applyMediaMaterials() {
   }
 }
 
-async function setPhoto(dataUrl) {
-  const src = String(dataUrl || '')
-  if (!src) {
-    if (photoTex) photoTex.dispose()
-    photoTex = null
-    applyMediaMaterials()
-    return
+function clearMediaResource(kind) {
+  const st = mediaState[kind]
+  st.token += 1
+  if (st.timer) { clearTimeout(st.timer); st.timer = null }
+  if (st.el) {
+    try { st.el.onended = null; st.el.pause(); st.el.removeAttribute('src'); st.el.load() } catch {}
+    st.el = null
   }
-  try {
-    const blob = await (await fetch(src)).blob()
-    const img = await createImageBitmap(blob, { imageOrientation: 'from-image' })
-    const ratio = img.width / img.height
-    const tex = new THREE.Texture(img)
-    tex.colorSpace = THREE.SRGBColorSpace
-    tex.flipY = false
-    tex.repeat.set(Math.min(1, 0.8 / ratio), Math.min(1, ratio / 0.8))
-    tex.offset.set((1 - tex.repeat.x) / 2, (1 - tex.repeat.y) / 2)
-    tex.needsUpdate = true
-    if (photoTex) photoTex.dispose()
-    photoTex = tex
-    applyMediaMaterials()
-  } catch {}
+  if (st.tex) {
+    try { st.tex.dispose() } catch {}
+    st.tex = null
+  }
 }
 
-async function setVideo(dataUrl) {
-  const src = String(dataUrl || '')
-  lastVideoSrc = src
-  if (!src) {
-    if (videoEl) {
-      try { videoEl.pause() } catch {}
-      videoEl.removeAttribute('src')
-      videoEl.load()
-    }
-    if (videoTex) videoTex.dispose()
-    videoTex = null
-    videoEl = null
+function advanceMedia(kind) {
+  const st = mediaState[kind]
+  if (!st.playlist.length) return
+  void showMediaItem(kind, (st.idx + 1) % st.playlist.length)
+}
+
+async function showMediaItem(kind, index) {
+  const st = mediaState[kind]
+  if (!st.playlist.length) {
+    clearMediaResource(kind)
     applyMediaMaterials()
     return
   }
-  try {
-    tvOn = true
-    let el = videoEl
-    if (!el) {
-      el = document.createElement('video')
-      el.loop = true
+  if (kind === 'tv' && !tvOn) {
+    clearMediaResource(kind)
+    applyMediaMaterials()
+    return
+  }
+  const idx = ((index % st.playlist.length) + st.playlist.length) % st.playlist.length
+  const item = st.playlist[idx]
+  st.idx = idx
+  clearMediaResource(kind)
+  const token = st.token
+  if (item.kind === 'video') {
+    try {
+      const el = document.createElement('video')
       el.muted = true
       el.playsInline = true
       el.setAttribute('playsinline', '')
       el.crossOrigin = 'anonymous'
-      videoEl = el
-    }
-    if (el.src !== src) {
-      el.src = src
+      el.loop = false
+      el.src = item.dataUrl
+      el.onended = () => { if (token === st.token) advanceMedia(kind) }
+      st.el = el
+      const tex = new THREE.VideoTexture(el)
+      tex.flipY = false
+      tex.colorSpace = THREE.SRGBColorSpace
+      tex.needsUpdate = true
+      st.tex = tex
+      applyMediaMaterials()
       try { await el.play() } catch {}
-    } else if (el.paused) {
-      try { await el.play() } catch {}
-    }
-    if (videoTex) videoTex.dispose()
-    videoTex = new THREE.VideoTexture(el)
-    videoTex.flipY = false
-    videoTex.colorSpace = THREE.SRGBColorSpace
-    videoTex.needsUpdate = true
+    } catch {}
+    return
+  }
+  try {
+    const blob = await (await fetch(item.dataUrl)).blob()
+    const img = await createImageBitmap(blob, { imageOrientation: 'from-image' })
+    if (token !== st.token) return
+    const ratio = img.width / img.height
+    const screen = mediaScreenAspect(kind)
+    const tex = new THREE.Texture(img)
+    tex.colorSpace = THREE.SRGBColorSpace
+    tex.flipY = false
+    tex.repeat.set(Math.min(1, screen / ratio), Math.min(1, ratio / screen))
+    tex.offset.set((1 - tex.repeat.x) / 2, (1 - tex.repeat.y) / 2)
+    tex.needsUpdate = true
+    st.tex = tex
     applyMediaMaterials()
+    const ms = Math.max(1, Number(st.seconds) || 6) * 1000
+    st.timer = setTimeout(() => {
+      st.timer = null
+      if (token === st.token) advanceMedia(kind)
+    }, ms)
   } catch {}
+}
+
+function setMediaPlaylist(kind, cfg) {
+  const st = mediaState[kind]
+  if (!st) return
+  const defSeconds = kind === 'photo' ? 6 : 5
+  const rawItems = Array.isArray(cfg) ? cfg : (cfg && Array.isArray(cfg.items) ? cfg.items : [])
+  const sec = cfg && typeof cfg === 'object' ? Number(cfg.seconds) : NaN
+  if (isFinite(sec) && sec > 0) st.seconds = Math.max(1, Math.min(300, sec))
+  else if (!st.seconds) st.seconds = defSeconds
+  st.playlist = rawItems
+    .filter((it) => it && typeof it.dataUrl === 'string' && it.dataUrl)
+    .map((it) => ({
+      kind: it.kind === 'video' || String(it.dataUrl).startsWith('data:video/') ? 'video' : 'image',
+      name: String(it.name || ''),
+      dataUrl: it.dataUrl
+    }))
+  st.idx = 0
+  if (kind === 'tv' && !tvOn) {
+    clearMediaResource(kind)
+    applyMediaMaterials()
+    return
+  }
+  if (st.playlist.length) void showMediaItem(kind, 0)
+  else {
+    clearMediaResource(kind)
+    applyMediaMaterials()
+  }
+}
+
+function setTvPower(on) {
+  tvOn = !!on
+  if (!tvOn) {
+    clearMediaResource('tv')
+    applyMediaMaterials()
+    return
+  }
+  if (mediaState.tv.playlist.length) void showMediaItem('tv', mediaState.tv.idx)
+  else applyMediaMaterials()
+}
+
+function setPhoto(dataUrl) {
+  const src = String(dataUrl || '')
+  setMediaPlaylist('photo', {
+    seconds: mediaState.photo.seconds || 6,
+    items: src ? [{ kind: 'image', name: 'image', dataUrl: src }] : []
+  })
+}
+
+function setVideo(dataUrl) {
+  const src = String(dataUrl || '')
+  lastVideoSrc = src
+  setMediaPlaylist('tv', {
+    seconds: mediaState.tv.seconds || 5,
+    items: src ? [{ kind: 'video', name: 'video', dataUrl: src }] : []
+  })
 }
 
 let modulesData = null
@@ -2284,8 +2351,10 @@ function runCmd(name, value) {
     setTvPower(!['off', 'aus', '0', 'false'].includes(String(value || '').toLowerCase()))
   } else if (name === 'media') {
     const v = value && typeof value === 'object' ? value : {}
-    if ('photo' in v) void setPhoto(String(v.photo || ''))
-    if ('video' in v) void setVideo(String(v.video || ''))
+    if ('frame' in v) setMediaPlaylist('photo', v.frame)
+    if ('tv' in v) setMediaPlaylist('tv', v.tv)
+    if ('photo' in v) setPhoto(String(v.photo || ''))
+    if ('video' in v) setVideo(String(v.video || ''))
   } else if (name === 'eat') {
     /* DiningEat einmal (mit Platz-Suffix im Moebel), danach zurueck in DiningIdle */
     if (state.station === 'dining' && actions['DiningEat']) playOnceThen('DiningEat', 'DiningIdle')
