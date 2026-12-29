@@ -95,6 +95,11 @@ const $fClockZone = atom('Europe/Berlin')
 const $fClockFormat = atom('24')
 const $fClockDate = atom(true)
 const $fClockSeconds = atom(false)
+const $fLightOn = atom(true)
+const $fLightMulti = atom(true)
+const $fLightPower = atom('100')
+const $fLightSpread = atom('48')
+const $fLightTint = atom('#32cfff')
 const $photo = atom('')
 const $video = atom('')
 const $avatarKey = atom(0)
@@ -208,7 +213,8 @@ function sendSceneInit() {
     avatarFile: av && av.file ? av.file : '',
     clocks: cfg.clocks || {},
     photo: $photo.get() || '',
-    video: $video.get() || ''
+    video: $video.get() || '',
+    lights: cfg.lights || {}
   })
   sceneReady = true
   $sceneStatus.set(tr('building'))
@@ -1352,6 +1358,11 @@ function SettingsPanel() {
   const fClockFormat = useValue($fClockFormat)
   const fClockDate = useValue($fClockDate)
   const fClockSeconds = useValue($fClockSeconds)
+  const fLightOn = useValue($fLightOn)
+  const fLightMulti = useValue($fLightMulti)
+  const fLightPower = useValue($fLightPower)
+  const fLightSpread = useValue($fLightSpread)
+  const fLightTint = useValue($fLightTint)
   const zones = (() => {
     try {
       const list = typeof Intl !== 'undefined' && Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : []
@@ -1410,6 +1421,12 @@ function SettingsPanel() {
     $fClockFormat.set(String(cl.format || '24'))
     $fClockDate.set(cl.date !== false)
     $fClockSeconds.set(!!cl.seconds)
+    const li = c.lights || {}
+    $fLightOn.set(li.on !== false)
+    $fLightMulti.set(li.multi !== false)
+    $fLightPower.set(String(li.power !== undefined ? li.power : 100))
+    $fLightSpread.set(String(li.spread !== undefined ? li.spread : 48))
+    $fLightTint.set(String(li.tint || '#32cfff'))
   }, [])
 
   const save = () => {
@@ -1422,6 +1439,13 @@ function SettingsPanel() {
         format: String($fClockFormat.get() || '24'),
         date: !!$fClockDate.get(),
         seconds: !!$fClockSeconds.get()
+      },
+      lights: {
+        on: !!$fLightOn.get(),
+        multi: !!$fLightMulti.get(),
+        power: Math.max(0, Math.min(300, Number($fLightPower.get()) || 0)),
+        spread: Math.max(5, Math.min(130, Number($fLightSpread.get()) || 48)),
+        tint: String($fLightTint.get() || '#32cfff')
       }
     }
     pluginCtx
@@ -1434,6 +1458,7 @@ function SettingsPanel() {
         $settings.set(r.settings)
         if (body.avatar && body.avatar !== (prev.avatar || 'herman')) $avatarKey.set($avatarKey.get() + 1)
         postScene({ t: 'cmd', name: 'clocks', value: body.clocks })
+        postScene({ t: 'cmd', name: 'lights', value: body.lights })
         $settingsMsg.set(tr('saved'))
       })
       .catch((e) => $settingsMsg.set(tr('errorPrefix') + String(e && e.message ? e.message : e)))
@@ -1527,6 +1552,52 @@ function SettingsPanel() {
               jsx('input', { type: 'checkbox', checked: !!fClockSeconds, onChange: (e) => $fClockSeconds.set(e.target.checked) }),
               jsx('span', { children: t('clockSeconds') })
             ]
+          })
+        ]
+      }),
+      jsxs('div', {
+        style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' },
+        children: [
+          jsxs('label', {
+            style: { display: 'flex', gap: 4, alignItems: 'center' },
+            children: [
+              jsx('input', { type: 'checkbox', checked: !!fLightOn, onChange: (e) => $fLightOn.set(e.target.checked) }),
+              jsx('span', { children: t('lightStrips') })
+            ]
+          }),
+          jsxs('label', {
+            style: { display: 'flex', gap: 4, alignItems: 'center' },
+            children: [
+              jsx('input', { type: 'checkbox', checked: !!fLightMulti, onChange: (e) => $fLightMulti.set(e.target.checked) }),
+              jsx('span', { children: t('lightMulti') })
+            ]
+          }),
+          jsxs('label', {
+            style: { display: 'flex', gap: 4, alignItems: 'center' },
+            children: [
+              jsx('input', { type: 'color', value: fLightTint, onChange: (e) => { $fLightTint.set(e.target.value); $fLightMulti.set(false) } }),
+              jsx('span', { children: t('lightColor') })
+            ]
+          })
+        ]
+      }),
+      jsxs('label', {
+        children: [
+          jsx('div', { style: lbl, children: t('lightPower') }),
+          jsx('input', {
+            type: 'range', min: 0, max: 300, step: 5, style: inp,
+            value: fLightPower,
+            onChange: (e) => $fLightPower.set(e.target.value)
+          })
+        ]
+      }),
+      jsxs('label', {
+        children: [
+          jsx('div', { style: lbl, children: t('lightSpread') }),
+          jsx('input', {
+            type: 'range', min: 5, max: 130, step: 1, style: inp,
+            value: fLightSpread,
+            onChange: (e) => $fLightSpread.set(e.target.value)
           })
         ]
       }),
@@ -2660,6 +2731,13 @@ function bindEvents(ctx) {
     if (d.t === 'scene.ready') {
       paneFrame = from
       sendSceneInit()
+    } else if (d.t === 'scene.lights' && d.detail && typeof d.detail === 'object') {
+      const li = d.detail
+      const cur = $settings.get() || {}
+      if (li.tint) $fLightTint.set(String(li.tint))
+      $fLightMulti.set(li.multi !== false)
+      const body = { lights: { ...(cur.lights || {}), ...li } }
+      pluginCtx.rest('/settings', { method: 'PUT', body }).then((r) => { if (r && r.settings) $settings.set(r.settings) }).catch(() => {})
     } else if (d.t === 'asset.request') {
       ctx
         .rest('/asset?name=' + encodeURIComponent(d.name))
@@ -2766,6 +2844,11 @@ export default {
         clockSeconds: 'Show seconds',
         framePhoto: 'Picture frame photo',
         tvVideo: 'TV video (muted loop)',
+        lightStrips: 'Light strips on',
+        lightMulti: 'Multicolor light',
+        lightColor: 'Light color',
+        lightPower: 'Brightness',
+        lightSpread: 'Light spread',
         saved: 'saved ✓',
         saveFailedPrefix: 'Save failed: ',
         floorPlan: 'Floor plan',
@@ -2847,6 +2930,11 @@ export default {
         clockSeconds: 'Sekunden anzeigen',
         framePhoto: 'Foto für Bilderrahmen',
         tvVideo: 'TV-Video (stumm, Schleife)',
+        lightStrips: 'Lichtleisten an',
+        lightMulti: 'Mehrfarbiges Licht',
+        lightColor: 'Lichtfarbe',
+        lightPower: 'Helligkeit',
+        lightSpread: 'Lichtbreite',
         saved: 'gespeichert ✓',
         saveFailedPrefix: 'Speichern fehlgeschlagen: ',
         floorPlan: 'Grundriss',

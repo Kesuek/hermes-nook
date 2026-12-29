@@ -95,6 +95,7 @@ window.addEventListener('message', (ev) => {
     if (d.clocks) setClockSettings(d.clocks)
     if (d.photo) void setPhoto(String(d.photo))
     if (d.video) void setVideo(String(d.video))
+    if (d.lights) setLightSettings(d.lights)
     build(d.modules, d.einrichtung, d.aktionen, d.avatar, d.avatarFile).catch(fail)
   } else if (d.t === 'layout') {
     if (state.built) applyLayout(d.items).catch(fail)
@@ -187,6 +188,8 @@ const CLOCK_DEFAULTS = { zone: 'Europe/Berlin', format: '24', date: true, second
 state.clocks = { ...CLOCK_DEFAULTS }
 state.lips = false
 state.filesDrawer = 'Drawer1'
+const LIGHT_DEFAULTS = { on: true, multi: true, power: 100, spread: 48, tint: '#32cfff' }
+state.lights = { ...LIGHT_DEFAULTS }
 
 /* Emotes: kurze Gesichts-Ausdrücke (2,4 s), aus dem Behavior-Layer als
    {t:'cmd', name:'emote', value:'smile'|'sad'|'angry'|'yawn'|'surprised'} */
@@ -834,6 +837,116 @@ function stepWalker(dt) {
 
 
 /* ------------------------------------------------------------------ */
+/* Studio lighting: light strips + wall spill shader (from Wohnstudio)  */
+/* ------------------------------------------------------------------ */
+
+let lightShell = null
+let lightStrips = null
+let lightScene = null
+let panelTouchDone = false
+let panelTouchArmed = false
+
+function setupStudioLighting(shell, led) {
+  lightShell = shell
+  lightScene = led
+  lightStrips = new Map()
+  const hues = [new THREE.Color(), new THREE.Color(), new THREE.Color(), new THREE.Color()]
+  led.traverse((o) => {
+    if (!o.isMesh) return
+    const i = Math.abs(o.position.x) > 2.35 && Math.abs(o.position.z) < 3.35 ? (o.position.x < 0 ? 0 : 1) : o.position.z < 0 ? 2 : 3
+    if (!lightStrips.has(o.material)) {
+      lightStrips.set(o.material, { i, color: o.material.emissive.clone(), intensity: o.material.emissiveIntensity, tex: null })
+    }
+  })
+  for (const [mat, info] of lightStrips) {
+    info.tex = mat
+  }
+  const surfaces = new Set()
+  shell.traverse((o) => {
+    if (!o.isMesh || surfaces.has(o.material)) return
+    surfaces.add(o.material)
+    const mat = o.material
+    const uniforms = { band: { value: hues }, gain: { value: 1 }, reach: { value: 0.48 } }
+    infoStore.set(mat, uniforms)
+    try {
+      mat.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, uniforms)
+        shader.vertexShader = 'varying vec3 studioPos;\n' + shader.vertexShader.replace(
+          '#include <project_vertex>',
+          '#include <project_vertex>\nstudioPos=(modelMatrix*vec4(transformed,1.)).xyz;'
+        )
+        shader.fragmentShader = 'varying vec3 studioPos; uniform vec3 band[4]; uniform float gain,reach;\n' + shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          `
+ vec3 p=studioPos;
+ vec4 sides=abs(vec4(p.x+2.36,p.x-2.36,p.z+4.16,p.z-3.36));
+ float bottom=abs(p.y-.105);
+ float edge=min(bottom,abs(p.y-2.59));
+ vec4 d=sqrt(sides*sides+vec4(edge*edge));
+ vec2 door=abs(vec2(p.x+.42,p.y-1.1025));
+ float jamb=length(vec2(door.x-.50,max(door.y-.9975,0.)));
+ float lintel=length(vec2(max(door.x-.50,0.),p.y-2.10));
+ d.z=length(vec2(sides.z,min(min(jamb,lintel),min(abs(p.y-2.59),length(vec2(max(.50-door.x,0.),bottom))))));
+ vec4 lightFall=exp(-d*3.4/reach)*.65+exp(-d*28.)*.55;
+ vec3 spill=band[0]*lightFall.x+band[1]*lightFall.y+band[2]*lightFall.z+band[3]*lightFall.w;
+ outgoingLight+=gain*spill*(.24+diffuseColor.rgb);
+ #include <opaque_fragment>`
+        )
+      }
+      mat.needsUpdate = true
+    } catch {}
+  })
+  applyStudioLighting()
+}
+
+const infoStore = new Map()
+
+const lightHues = [new THREE.Color(), new THREE.Color(), new THREE.Color(), new THREE.Color()]
+
+function applyStudioLighting() {
+  const c = state.lights
+  if (!lightStrips) return
+  const on = c.on !== false
+  if (lightScene) lightScene.visible = on
+  const gain = on ? Math.max(0, Number(c.power) || 0) / 100 : 0
+  const reach = Math.max(0.05, (Number(c.spread) || 48) / 100)
+  for (const [mat, info] of lightStrips) {
+    const col = c.multi ? info.color : new THREE.Color(String(c.tint || '#32cfff'))
+    mat.emissive.copy(col)
+    mat.color.copy(col)
+    mat.emissiveIntensity = info.intensity * (on ? Math.max(0, Number(c.power) || 0) / 100 : 0)
+    lightHues[info.i].copy(col)
+  }
+  for (const [, u] of infoStore) {
+    u.gain.value = gain
+    u.reach.value = reach
+  }
+}
+
+function setLightSettings(raw) {
+  if (!raw || typeof raw !== 'object') return
+  const d = state.lights
+  state.lights = {
+    on: raw.on !== undefined ? !!raw.on : d.on,
+    multi: raw.multi !== undefined ? !!raw.multi : d.multi,
+    power: raw.power !== undefined ? Math.max(0, Math.min(300, Number(raw.power) || 0)) : d.power,
+    spread: raw.spread !== undefined ? Math.max(5, Math.min(130, Number(raw.spread) || 48)) : d.spread,
+    tint: /^#[0-9a-fA-F]{6}$/.test(String(raw.tint || '')) ? String(raw.tint) : d.tint
+  }
+  applyStudioLighting()
+}
+
+function changePanelColor() {
+  const c0 = new THREE.Color(String(state.lights.tint || '#32cfff'))
+  c0.offsetHSL(0.19, 0, 0)
+  state.lights.multi = false
+  state.lights.tint = '#' + c0.getHexString()
+  applyStudioLighting()
+  const opts = { detail: state.lights }
+  window.parent.postMessage({ t: 'scene.lights', ...opts }, '*')
+}
+
+/* ------------------------------------------------------------------ */
 /* Wall decor: clocks (canvas dials) + picture frame / TV screen       */
 /* ------------------------------------------------------------------ */
 
@@ -1057,6 +1170,7 @@ async function build(modules, einrichtung, aktionen, avatarName, avatarFileHint)
   roomAnchors = { ...state.anchors }
   const light = await loadGLB('Light.glb')
   scene.add(light.scene)
+  setupStudioLighting(room.scene, light.scene)
 
   /* modules from the layout (einrichtung.items or item list) */
   await applyLayout(einrichtung)
@@ -1202,6 +1316,7 @@ function syncModuleClips(name, loop) {
 function playLoop(name) {
   if (!actions[name]) return
   if (currentLoop === name && !pendingOnce) return
+  if (name === 'PanelUse') { panelTouchArmed = true; panelTouchDone = false }
   cancelPendingOnce()
   if (currentLoop && actions[currentLoop]) actions[currentLoop].stop()
   const a = actions[name]
@@ -1229,6 +1344,7 @@ function playOnceThen(name, after, afterFn) {
     return
   }
   cancelPendingOnce()
+  if (name === 'PanelUse') { panelTouchArmed = true; panelTouchDone = false }
   if (currentLoop && actions[currentLoop]) actions[currentLoop].stop()
   currentLoop = null
   a.reset()
@@ -1307,6 +1423,8 @@ function runCmd(name, value) {
     state.lips = !(value === false || value === 'false' || value === 0 || value === '0')
   } else if (name === 'clocks') {
     setClockSettings(value)
+  } else if (name === 'lights') {
+    setLightSettings(value)
   } else if (name === 'media') {
     const v = value && typeof value === 'object' ? value : {}
     if ('photo' in v) void setPhoto(String(v.photo || ''))
@@ -1502,6 +1620,10 @@ function tick() {
   const t = clock.elapsedTime
   if (mixer) mixer.update(dt)
   for (const ma of moduleAnims) ma.mixer.update(dt)
+  if (panelTouchArmed && !panelTouchDone && actions['PanelUse'] && actions['PanelUse'].isRunning()) {
+    const tP = actions['PanelUse'].time || 0
+    if (tP >= 0.85 && tP < 1.45) { panelTouchDone = true; changePanelColor() }
+  }
   if (state.built) stepWalker(dt)
   if (state.built) updateWorkBreaks(t)
   if (state.built) updateClocks(false)

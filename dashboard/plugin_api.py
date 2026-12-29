@@ -36,6 +36,7 @@ DEFAULTS: dict = {
     "stt": {"language": "de", "enabled": True},
     "tts": {"enabled": True, "muted": False},
     "clocks": {"zone": "Europe/Berlin", "format": "24", "date": True, "seconds": False},
+    "lights": {"on": True, "multi": True, "power": 100, "spread": 48, "tint": "#32cfff"},
     "layout": None,  # list of {key, x, z, yaw} of the active room; None = DEFAULT_LAYOUT
 }
 
@@ -55,6 +56,26 @@ DEFAULT_LAYOUT: list = [
     {"key": "AnalogClock", "x": -2.4, "z": -2.15, "yaw": 90},
     {"key": "DigitalClock", "x": 2.4, "z": 2.05, "yaw": 270},
 ]
+
+
+def _clean_lights(raw, base: dict | None = None) -> dict:
+    """Validate studio light settings (power, spread, tint, multicolor, strips on/off)."""
+    out = dict(base or DEFAULTS["lights"])
+    if not isinstance(raw, dict):
+        return out
+    for k in ("on", "multi"):
+        if k in raw:
+            out[k] = bool(raw[k])
+    for k, lo, hi in (("power", 0, 300), ("spread", 5, 130)):
+        if k in raw:
+            try:
+                out[k] = max(lo, min(hi, int(round(float(raw[k])))))
+            except (TypeError, ValueError):
+                pass
+    tint = raw.get("tint")
+    if isinstance(tint, str) and len(tint) == 7 and tint.startswith("#") and all(c in "0123456789abcdefABCDEF" for c in tint[1:]):
+        out["tint"] = tint.lower()
+    return out
 
 
 def _clean_clocks(raw, base: dict | None = None) -> dict:
@@ -186,7 +207,9 @@ async def put_settings(payload: dict = Body(...)) -> dict:
     body.pop("session", None)  # the meeting follows the active session, never a pinned one
     if "clocks" in body:
         body["clocks"] = _clean_clocks(body["clocks"], current.get("clocks"))
-    allowed = ("avatar", "living_idle_seconds", "layout", "stt", "tts", "clocks")
+    if "lights" in body:
+        body["lights"] = _clean_lights(body["lights"], current.get("lights"))
+    allowed = ("avatar", "living_idle_seconds", "layout", "stt", "tts", "clocks", "lights")
     body = {k: v for k, v in body.items() if k in allowed}
     current.update(body)
     rooms = dict(current.get("rooms") or {})

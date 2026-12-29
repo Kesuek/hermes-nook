@@ -305,6 +305,13 @@ class PackIntegrationTest(unittest.TestCase):
         self.assertEqual(bad["format"], "24")
         self.assertTrue(bad["date"])
 
+    def test_lights_settings_validation(self):
+        c = pa._clean_lights({"on": False, "multi": False, "power": 999, "spread": 1, "tint": "#AABBCC"})
+        self.assertEqual(c, {"on": False, "multi": False, "power": 300, "spread": 5, "tint": "#aabbcc"})
+        bad = pa._clean_lights({"tint": "red", "power": "x"})
+        self.assertEqual(bad["tint"], "#32cfff")
+        self.assertEqual(bad["power"], 100)
+
     def test_photo_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             orig = pa._hermes_home
@@ -359,7 +366,7 @@ class PackIntegrationTest(unittest.TestCase):
 
     def test_scene_has_clocks_media_drawers_fridge_and_lips(self):
         html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
-        for needle in ("setupWallModule", "imageOrientation: 'from-image'", "flipY = false", "VideoTexture", "setVideo",
+        for needle in ("setupWallModule", "imageOrientation: 'from-image'", "flipY = false", "VideoTexture", "setVideo", "setupStudioLighting", "applyStudioLighting", "changePanelColor", "name === 'lights'",
                        "FridgeOpen", "FridgeSearch", "FridgeClose", "Drawer1", "Drawer2", "Drawer3",
                        "name === 'clocks'", "name === 'lips'", "1.3107864105900364", "updateClocks"):
             self.assertIn(needle, html, needle)
@@ -368,6 +375,7 @@ class PackIntegrationTest(unittest.TestCase):
         js = (API_PATH.parent.parent / "desktop" / "plugin.js").read_text(encoding="utf-8")
         self.assertIn("name: 'lips'", js)
         self.assertIn("nook-set-clock-zone", js)
+        self.assertIn("scene.lights", js)
         self.assertIn("nook-set-video", js)
         self.assertIn("framePhoto", js)
         self.assertIn("tvVideo", js)
