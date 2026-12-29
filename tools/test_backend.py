@@ -597,6 +597,18 @@ class PackIntegrationTest(unittest.TestCase):
         self.assertIn("def.config.media", js)
         self.assertIn("addMediaFiles", js)
 
+    def test_per_wall_paper(self):
+        c = pa._clean_lights({"paperLeft": "stripes", "paperRight": "leaves", "paperBack": "plain", "paperFront": "deco", "paperSize": 90})
+        self.assertEqual((c["paperLeft"], c["paperRight"], c["paperBack"], c["paperFront"]), ("stripes", "leaves", "plain", "deco"))
+        bad = pa._clean_lights({"paperLeft": "nope"})
+        self.assertIn(bad["paperLeft"], ("strokes", "plain", "linen", "stripes", "deco", "leaves", "diamonds"))
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        for needle in ("paperForSurface", "paperBack: 'strokes'", "paperLeft: patterns.includes(raw.paperLeft)"):
+            self.assertIn(needle, html, needle)
+        js = (API_PATH.parent.parent / "desktop" / "plugin.js").read_text(encoding="utf-8")
+        for needle in ("wallPatterns", "data-paper", "paperBack', 'paperFront', 'paperLeft', 'paperRight"):
+            self.assertIn(needle, js, needle)
+
 
 if __name__ == "__main__":
     unittest.main()

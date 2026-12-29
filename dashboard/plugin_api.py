@@ -41,6 +41,7 @@ DEFAULTS: dict = {
         "wall": "#fff9ec", "ink": "#319590", "ceiling": "#f5f0e5",
         "wallBack": "#fff9ec", "wallFront": "#fff9ec", "wallLeft": "#fff9ec", "wallRight": "#fff9ec",
         "paper": "strokes", "paperSize": 80,
+        "paperBack": "strokes", "paperFront": "strokes", "paperLeft": "strokes", "paperRight": "strokes",
     },
     "layout": None,  # list of {key, x, z, yaw} of the active room; None = DEFAULT_LAYOUT
 }
@@ -81,8 +82,12 @@ def _clean_lights(raw, base: dict | None = None) -> dict:
         color = raw.get(key)
         if isinstance(color, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", color):
             out[key] = color.lower()
-    if raw.get("paper") in ("strokes", "plain", "linen", "stripes", "deco", "leaves", "diamonds"):
+    valid_paper = ("strokes", "plain", "linen", "stripes", "deco", "leaves", "diamonds")
+    if raw.get("paper") in valid_paper:
         out["paper"] = raw["paper"]
+    for key in ("paperBack", "paperFront", "paperLeft", "paperRight"):
+        if raw.get(key) in valid_paper:
+            out[key] = raw[key]
     if type(raw.get("paperSize")) in (int, float) and 20 <= raw.get("paperSize") <= 200:
         out["paperSize"] = raw["paperSize"]
     tint = raw.get("tint")
@@ -171,6 +176,11 @@ def _load() -> dict:
     merged = dict(DEFAULTS)
     if data:
         merged.update(data)
+        # migration: old single wallpaper pattern applies to all walls initially
+        li = merged.get("lights")
+        if isinstance(li, dict) and isinstance(li.get("paper"), str) and not any(k in li for k in ("paperBack", "paperFront", "paperLeft", "paperRight")):
+            for key in ("paperBack", "paperFront", "paperLeft", "paperRight"):
+                li[key] = li["paper"]
     merged.pop("voice", None)  # legacy: the TTS voice lives in the Hermes Desktop config
     merged.pop("session", None)  # legacy: the meeting always follows the active session
     rooms: dict[str, list] = {}

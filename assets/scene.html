@@ -212,7 +212,8 @@ const LIGHT_DEFAULTS = {
   on: true, multi: true, power: 100, spread: 48, tint: '#32cfff',
   wall: '#fff9ec', ink: '#319590', ceiling: '#f5f0e5',
   wallBack: '#fff9ec', wallFront: '#fff9ec', wallLeft: '#fff9ec', wallRight: '#fff9ec',
-  paper: 'strokes', paperSize: 80
+  paper: 'strokes', paperSize: 80,
+  paperBack: 'strokes', paperFront: 'strokes', paperLeft: 'strokes', paperRight: 'strokes'
 }
 state.lights = { ...LIGHT_DEFAULTS }
 
@@ -1104,9 +1105,15 @@ function paintPaper(c) {
   return map
 }
 
+const paperForSurface = (c, surface) => {
+  const key = 'paper' + surface.replace(/^wall/, '')
+  return patterns.includes(c[key]) ? c[key] : (patterns.includes(c.paper) ? c.paper : 'strokes')
+}
+
 function applyFinish(c) {
   if (!finishes.size) return
-  const key = [c.ink,c.paper].join('/')
+  const key = [c.ink, c.paperSize, paperForSurface(c, 'wallBack'), paperForSurface(c, 'wallFront'),
+    paperForSurface(c, 'wallLeft'), paperForSurface(c, 'wallRight')].join('/')
   if (key !== paperKey) {
     for (const texture of paperMaps.values()) texture.dispose()
     paperMaps.clear()
@@ -1116,12 +1123,14 @@ function applyFinish(c) {
   for (const [mat, surface] of finishes) {
     const ceiling = surface === 'ceiling'
     const color = c[surface] || c.wall
+    const paperId = ceiling ? 'plain' : paperForSurface(c, surface)
     let map = null
-    if (!ceiling && c.paper !== 'plain') {
-      if (!paperMaps.has(color)) paperMaps.set(color, paintPaper({ ...c, wall: color }))
-      map = paperMaps.get(color)
-      used.add(color)
-      map.repeat.setScalar(100/c.paperSize)
+    if (!ceiling && paperId !== 'plain') {
+      const mapKey = color + '/' + paperId
+      if (!paperMaps.has(mapKey)) paperMaps.set(mapKey, paintPaper({ ...c, wall: color, paper: paperId }))
+      map = paperMaps.get(mapKey)
+      used.add(mapKey)
+      map.repeat.setScalar(100 / (Number(c.paperSize) || 80))
     }
     if (mat.map !== map) {
       mat.map = map
@@ -1134,8 +1143,8 @@ function applyFinish(c) {
       mat.emissiveIntensity = .17
     }
   }
-  for (const [colorKey, texture] of paperMaps) {
-    if (!used.has(colorKey)) { texture.dispose(); paperMaps.delete(colorKey) }
+  for (const [mapKey, texture] of paperMaps) {
+    if (!used.has(mapKey)) { texture.dispose(); paperMaps.delete(mapKey) }
   }
 }
 
@@ -1229,6 +1238,10 @@ function setLightSettings(raw) {
     wallLeft: colorField('wallLeft'), wallRight: colorField('wallRight'),
     wall: colorField('wall'), ink: colorField('ink'), ceiling: colorField('ceiling'),
     paper: patterns.includes(raw.paper) ? raw.paper : d.paper,
+    paperBack: patterns.includes(raw.paperBack) ? raw.paperBack : (patterns.includes(raw.paper) ? raw.paper : d.paperBack || d.paper),
+    paperFront: patterns.includes(raw.paperFront) ? raw.paperFront : (patterns.includes(raw.paper) ? raw.paper : d.paperFront || d.paper),
+    paperLeft: patterns.includes(raw.paperLeft) ? raw.paperLeft : (patterns.includes(raw.paper) ? raw.paper : d.paperLeft || d.paper),
+    paperRight: patterns.includes(raw.paperRight) ? raw.paperRight : (patterns.includes(raw.paper) ? raw.paper : d.paperRight || d.paper),
     paperSize: Number.isFinite(raw.paperSize) ? Math.min(200, Math.max(20, raw.paperSize)) : d.paperSize,
     on: raw.on !== undefined ? !!raw.on : d.on,
     multi: raw.multi !== undefined ? !!raw.multi : d.multi,

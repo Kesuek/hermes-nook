@@ -98,7 +98,14 @@ const $fClockDate = atom(true)
 const $fClockSeconds = atom(false)
 const wallKeys = ['wallBack', 'wallLeft', 'wallRight', 'wallFront']
 const allWalls = (color) => Object.fromEntries(wallKeys.map((key) => [key, color]))
-const finishDefaults = { wall: '#fff9ec', ink: '#319590', ceiling: '#f5f0e5', paper: 'strokes', paperSize: 80 }
+const finishDefaults = { wall: '#fff9ec', ink: '#319590', ceiling: '#f5f0e5', paper: 'strokes', paperSize: 80, paperBack: 'strokes', paperFront: 'strokes', paperLeft: 'strokes', paperRight: 'strokes' }
+const wallPatterns = (f) => ['paperBack', 'paperFront', 'paperLeft', 'paperRight'].map((k) => String((f && f[k]) || 'strokes'))
+const finishLoad = (li) => {
+  const p0 = String(li.paper || finishDefaults.paper)
+  const base = { ...finishDefaults, ...allWalls(li.wall || finishDefaults.wall), paper: p0 }
+  for (const k of ['paperBack', 'paperFront', 'paperLeft', 'paperRight']) base[k] = String(li[k] || p0)
+  return Object.fromEntries(Object.entries(base).map(([k, v]) => [k, li[k] ?? v]))
+}
 const resetFinish = () => ({ ...finishDefaults, ...allWalls(finishDefaults.wall) })
 const $finish = atom(resetFinish())
 const $fLightOn = atom(true)
@@ -1632,7 +1639,7 @@ function SettingsPanel() {
     $fClockDate.set(cl.date !== false)
     $fClockSeconds.set(!!cl.seconds)
     const li = c.lights || {}
-    $finish.set(Object.fromEntries(Object.entries({ ...finishDefaults, ...allWalls(li.wall || finishDefaults.wall) }).map(([k, v]) => [k, li[k] ?? v])))
+    $finish.set(finishLoad(li))
     $fLightOn.set(li.on !== false)
     $fLightMulti.set(li.multi !== false)
     $fLightPower.set(String(li.power !== undefined ? li.power : 100))
@@ -1985,7 +1992,7 @@ function RoomEditor() {
   useEffect(() => {
     if (!roomInfo.active) refreshRoomInfo()
     const li = (($settings.get() || {}).lights) || {}
-    $finish.set(Object.fromEntries(Object.entries({ ...finishDefaults, ...allWalls(li.wall || finishDefaults.wall) }).map(([k, v]) => [k, li[k] ?? v])))
+    $finish.set(finishLoad(li))
   }, [])
 
   const issues = layoutIssues(items, defs)
@@ -2391,7 +2398,7 @@ function RoomEditor() {
                   jsx('div', { style: { fontWeight: 600 }, children: t('roomFinish') }),
                   jsxs('div', {
                     style: { display: 'flex', flexWrap: 'wrap', gap: 8 },
-                    children: ['wall', 'ceiling', ...wallKeys, ...(finish.paper === 'plain' ? [] : ['ink'])].map((key) =>
+                    children: ['wall', 'ceiling', ...wallKeys, ...(wallPatterns(finish).every((id) => id === 'plain') ? [] : ['ink'])].map((key) =>
                       jsxs('label', {
                         style: { display: 'flex', gap: 4, alignItems: 'center' },
                         children: [
@@ -2401,21 +2408,29 @@ function RoomEditor() {
                       }, 'rf-' + key)
                     )
                   }),
-                  jsxs('label', {
-                    style: { display: 'flex', gap: 6, alignItems: 'center' },
-                    children: [
-                      jsx('span', { children: t('paperLabel') }),
-                      jsx('select', {
-                        style: selStyle,
-                        value: finish.paper,
-                        onChange: (e) => changeFinish('paper', e.target.value),
-                        children: ['strokes', 'plain', 'linen', 'stripes', 'deco', 'leaves', 'diamonds'].map((id) =>
-                          jsx('option', { value: id, children: t('paper_' + id) }, 'rp-' + id)
-                        )
+                  jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 }, children: [
+                      jsx('div', { style: { opacity: 0.7 }, children: t('paperLabel') }),
+                      ...['wallBack', 'wallFront', 'wallLeft', 'wallRight'].map((surface) => {
+                        const pkey = 'paper' + surface.slice(4)
+                        return jsxs('label', {
+                          style: { display: 'flex', gap: 6, alignItems: 'center' },
+                          children: [
+                            jsx('span', { style: { flex: '0 0 88px' }, children: t('finish_' + surface) }),
+                            jsx('select', {
+                              'data-paper': surface,
+                              style: { ...selStyle, flex: '1 1 auto' },
+                              value: finish[pkey] || finish.paper || 'strokes',
+                              onChange: (e) => changeFinish(pkey, e.target.value),
+                              children: ['strokes', 'plain', 'linen', 'stripes', 'deco', 'leaves', 'diamonds'].map((id) =>
+                                jsx('option', { value: id, children: t('paper_' + id) }, 'rp-' + surface + '-' + id)
+                              )
+                            })
+                          ]
+                        }, 'pp-' + surface)
                       })
                     ]
                   }),
-                  finish.paper !== 'plain'
+                  wallPatterns(finish).some((id) => id !== 'plain')
                     ? jsxs('label', {
                         style: { display: 'flex', gap: 6, alignItems: 'center' },
                         children: [
