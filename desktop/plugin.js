@@ -62,6 +62,7 @@ let tr = (k, ...a) => k
 /* ------------------------------------------------------------------ */
 
 const $meetOpen = atom(false) // dialog visible
+const $meetBind = atom('current') // popup choice: 'current' | 'new'
 const $meeting = atom(false) // meeting running
 const $phase = atom('idle') // idle | thinking | working | speaking | living
 const $micId = atom('') // deviceId
@@ -124,22 +125,24 @@ function matchSession(ev) {
   const sid = String((ev && (ev.session_id || ev.sessionId)) || '')
   if ($meeting.get()) {
     if (meet.session) return !!sid && sid === meet.session
-    /* Meeting started while the desktop chat was still a fresh draft (no
-       session id yet). Bind lazily to the first event of THAT chat: either the
-       session the desktop now reports as focused/active, or — only while no
-       session is reported at all — the session that came up right after our
-       own submit into the fresh-draft composer (short-lived, 20 s). */
     if (!sid) return false
-    const live = watchedSessionId()
     if (meet.pendingNew && Date.now() - (meet.pendingNewAt || 0) > 20000) {
       meet.pendingNew = false
       meet.pendingNewAt = 0
     }
-    const freshSubmit = meet.pendingNew && !live
-    if (sid === live || freshSubmit) {
+    /* Fresh draft / forced new chat: do not grab the first event that floats
+       by. Wait until the desktop reports a focused/active session that is NOT
+       the one that was focused when we submitted, then bind to that id. */
+    if (!meet.pendingNew) return false
+    const live = watchedSessionId()
+    if (!live) return false
+    const prev = String(meet.preSubmitLive || '')
+    if (prev && live === prev) return false
+    if (sid === live) {
       meet.session = sid
       meet.pendingNew = false
       meet.pendingNewAt = 0
+      meet.preSubmitLive = ''
       return true
     }
     return false
@@ -367,6 +370,9 @@ const meet = {
   micGen: 0,
   pendingNew: false,
   pendingNewAt: 0,
+  preSubmitLive: '',
+  bindNew: false,
+  forceNew: false,
   stopAudioResolve: null
 }
 let ttsUrl = ''
@@ -591,6 +597,15 @@ async function submitUserText(text, boundSid, boundEpoch) {
   const ep = boundEpoch == null ? meet.epoch : boundEpoch
   let sid = String((boundSid == null ? liveSessionId() : boundSid) || '').trim()
   if (ep !== meet.epoch) return false // stale meeting epoch (closed/restarted)
+  /* Meeting began on a fresh draft without a forced "new chat": adopt a
+     session the desktop has reported in the meantime instead of forcing new. */
+  if (!sid && $meeting.get() && !meet.forceNew) {
+    const nowLive = watchedSessionId()
+    if (nowLive) {
+      meet.session = nowLive
+      sid = nowLive
+    }
+  }
   /* Fresh draft: no session id exists yet. Address the fresh-draft composer
      ('new', which the SDK resolves to the mounted primary draft and fails
      closed when none is showing); the first message.start of that turn then
@@ -601,11 +616,15 @@ async function submitUserText(text, boundSid, boundEpoch) {
     $voiceMsg.set(tr('errNoSession'))
     return false
   }
-  if (viaNew) { meet.pendingNew = true; meet.pendingNewAt = Date.now() }
+  if (viaNew) {
+    meet.pendingNew = true
+    meet.pendingNewAt = Date.now()
+    meet.preSubmitLive = watchedSessionId()
+  }
   if ($meeting.get() && ep === meet.epoch) meetAckArm(ep)
   const ok = await safeSubmit(sid, t)
   if (!ok) meetAckDisarm()
-  if (!ok && viaNew) { meet.pendingNew = false; meet.pendingNewAt = 0 }
+  if (!ok && viaNew) { meet.pendingNew = false; meet.pendingNewAt = 0; meet.preSubmitLive = '' }
   if (ep !== meet.epoch) return false // late result after close/restart
   if (!ok) {
     $voiceMsg.set(tr('submitFailed'))
@@ -1058,9 +1077,10 @@ function meetAckTick() {
 async function startMeetingAudio() {
   meet.epoch += 1
   meet.busy = false
-  meet.session = watchedSessionId()
+  meet.session = meet.forceNew ? '' : watchedSessionId()
   meet.pendingNew = false
   meet.pendingNewAt = 0
+  meet.preSubmitLive = ''
   $voiceMsg.set('')
   if (!$mutedUser.get()) await startMic()
 }
@@ -1071,6 +1091,8 @@ function stopMeetingAudio() {
   meet.session = ''
   meet.pendingNew = false
   meet.pendingNewAt = 0
+  meet.preSubmitLive = ''
+  meet.forceNew = false
   meet.busy = false
   stopMic()
   stopSpeech()
@@ -1121,9 +1143,14 @@ function MeetDialog() {
   const spks = dv.spks
   const micId = useValue($micId)
   const spkId = useValue($spkId)
+  const bindChoice = useValue($meetBind)
+  const focusedId = useValue((host.state && host.state.focusedSessionId) || { get: () => null })
+  const activeId = useValue((host.state && host.state.activeSessionId) || { get: () => null })
+  const liveId = String(focusedId || activeId || '')
 
   useEffect(() => {
     if (!open) return
+    $meetBind.set(watchedSessionId() ? 'current' : 'new')
     loadDevices()
     const esc = (e) => {
       if (e && e.key === 'Escape') $meetOpen.set(false)
@@ -1226,6 +1253,26 @@ function MeetDialog() {
                       : jsx('option', { value: '', children: t('noSpks') })
                   })
                 ]
+              }),
+              jsxs('label', {
+                children: [
+                  jsx('div', { style: label, children: t('meetBindLabel') }),
+                  jsx('div', {
+                    id: 'nook-meet-bound',
+                    style: { fontSize: 11, opacity: 0.75, marginBottom: 6, wordBreak: 'break-all' },
+                    children: liveId ? t('meetBindActive') + ' · ' + liveId : t('meetBindNone')
+                  }),
+                  jsx('select', {
+                    id: 'nook-meet-bind',
+                    style: select,
+                    value: bindChoice,
+                    onChange: (e) => $meetBind.set(e.target.value),
+                    children: [
+                      jsx('option', { value: 'current', disabled: !liveId, children: t('meetBindCurrent') }, 'current'),
+                      jsx('option', { value: 'new', children: t('meetBindNew') }, 'new')
+                    ]
+                  })
+                ]
               })
             ]
           }),
@@ -1299,6 +1346,9 @@ function stopRoomTimers() {
 function startMeeting() {
   if ($meeting.get()) endMeeting() // restart: kill the old mic/speech/turn first
   if (!openNookWorkspace()) return // no room tab -> no meeting, no capture
+  const bindChoice = $meetBind.get() === 'new' || ($meetBind.get() === 'current' && !watchedSessionId()) ? 'new' : 'current'
+  meet.forceNew = bindChoice === 'new'
+  meet.bindNew = meet.forceNew
   streamMsg = null
   meetTurnEpoch = -1
   $chat.set([])
@@ -2841,6 +2891,11 @@ export default {
         save: 'Save',
         roomEditOpen: 'Edit room (floor plan)',
         settingsHint: 'STT/TTS: Hermes config (stt.* / tts.*), room layout via floor plan.',
+        meetBindLabel: 'Session binding',
+        meetBindActive: 'Bound on start to active chat',
+        meetBindNone: 'No active chat — a fresh chat is started',
+        meetBindCurrent: 'Active chat',
+        meetBindNew: 'New chat (fresh draft)',
         clockZone: 'Wall clocks: time zone',
         clock12: '12-hour format',
         clockDate: 'Show date',
@@ -2927,6 +2982,11 @@ export default {
         save: 'Speichern',
         roomEditOpen: 'Raum einrichten (Grundriss)',
         settingsHint: 'STT/TTS: Hermes-Config (stt.* / tts.*), Raum-Layout per Grundriss.',
+        meetBindLabel: 'Session-Bindung',
+        meetBindActive: 'Wird beim Start an aktiven Chat gebunden',
+        meetBindNone: 'Kein aktiver Chat — es wird ein neuer Chat gestartet',
+        meetBindCurrent: 'Aktiver Chat',
+        meetBindNew: 'Neuer Chat (frischer Draft)',
         clockZone: 'Wanduhren: Zeitzone',
         clock12: '12-Stunden-Format',
         clockDate: 'Datum anzeigen',
@@ -3041,6 +3101,7 @@ export default {
 
 /* test hook (inert in the app — the loader uses the default export only) */
 export const __test = {
+  $meetBind,
   $settingsOpen,
   $settings,
   $edit,

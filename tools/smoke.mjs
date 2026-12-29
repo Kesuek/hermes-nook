@@ -515,9 +515,12 @@ console.log('chat/draft bound to meeting lifetime: ok')
   host.__emit('message.start', { session_id: 'sess-foreign', payload: {} })
   await sleep(20)
   assert(T.meet.session === '' && !T.$chat.get().some((m) => m.who === 'agent'), 'pendingNew never adopts while another session is live/reported')
-  host.state.activeSessionId = { get: () => null }
   host.__emit('message.start', { session_id: 'sess-new', payload: {} })
-  assert(T.meet.session === 'sess-new' && T.meet.pendingNew === false, 'first turn of the new session binds the meeting')
+  await sleep(20)
+  assert(T.meet.session === '' && T.meet.pendingNew === true, 'events before the desktop reports the new session id do not bind blindly')
+  host.state.activeSessionId = { get: () => 'sess-new' }
+  host.__emit('message.start', { session_id: 'sess-new', payload: {} })
+  assert(T.meet.session === 'sess-new' && T.meet.pendingNew === false, 'first turn of the now-reportedly-focused new session binds the meeting')
   host.__emit('message.delta', { session_id: 'sess-new', payload: { text: 'antwort' } })
   host.__emit('message.complete', { session_id: 'sess-new', payload: { text: 'antwort fertig' } })
   await sleep(60)
@@ -525,6 +528,7 @@ console.log('chat/draft bound to meeting lifetime: ok')
   /* voice path on a fresh draft also targets new */
   T.stopMeetingAndClose()
   await sleep(10)
+  host.state.activeSessionId = { get: () => null }
   host.composer.submit = (sid, txt) => { lastSubmit = { sid, txt }; submits.push({ sid: 'x', text: txt }); return true }
   T.startMeeting()
   await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
@@ -532,19 +536,24 @@ console.log('chat/draft bound to meeting lifetime: ok')
   await T.finishUtterance(pcm)
   await sleep(30)
   restHook = null
-  assert(T.meet.session === '', 'still unbound until the new session emits')
+  assert(T.meet.session === '', 'still unbound until the desktop reports the new session')
   assert(lastSubmit && lastSubmit.sid === 'new' && lastSubmit.txt === 'per sprache', 'voice on fresh draft submits to new')
   host.__emit('message.start', { session_id: 'sess-voice', payload: {} })
-  assert(T.meet.session === 'sess-voice', 'voice-created session binds the meeting')
+  await sleep(10)
+  assert(T.meet.session === '', 'voice-created session waits for the reported focused id')
+  host.state.activeSessionId = { get: () => 'sess-voice' }
+  host.__emit('message.start', { session_id: 'sess-voice', payload: {} })
+  assert(T.meet.session === 'sess-voice', 'voice-created session binds once the desktop reports it')
   /* live active-session variant: desktop reports a runtime id on the first event */
   T.stopMeetingAndClose()
   await sleep(10)
   host.state.activeSessionId = { get: () => null }
   T.startMeeting()
   await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+  await T.submitUserText('live turn')
   host.state.activeSessionId = { get: () => 'sess-live' }
   host.__emit('message.start', { session_id: 'sess-live', payload: {} })
-  assert(T.meet.session === 'sess-live', 'first event of the now-focused session binds the meeting')
+  assert(T.meet.session === 'sess-live', 'submitted fresh turn binds once the desktop reports the focused session')
   T.stopMeetingAndClose()
   /* expired pendingNew (submit was too long ago) must not adopt anything */
   host.state.activeSessionId = { get: () => null }
@@ -558,8 +567,32 @@ console.log('chat/draft bound to meeting lifetime: ok')
   assert(T.meet.session === '' && T.meet.pendingNew === false, 'expired pendingNew does not adopt a late session event')
   await T.submitUserText('fresh turn')
   host.__emit('message.start', { session_id: 'sess-fresh2', payload: {} })
-  assert(T.meet.session === 'sess-fresh2', 'a fresh submit after expiry binds normally')
+  await sleep(10)
+  assert(T.meet.session === '', 'after expiry a new submit again waits for the reported id')
+  host.state.activeSessionId = { get: () => 'sess-fresh2' }
+  host.__emit('message.start', { session_id: 'sess-fresh2', payload: {} })
+  assert(T.meet.session === 'sess-fresh2', 'a fresh submit after expiry binds once the desktop reports it')
+  /* explicit popup choice "new chat" even while another chat is active */
   T.stopMeetingAndClose()
+  await sleep(10)
+  host.state.activeSessionId = { get: () => 'sess-old' }
+  T.$meetBind.set('new')
+  T.startMeeting()
+  await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+  assert(T.meet.session === '' && T.meet.forceNew === true, 'popup new-chat choice ignores the active session id')
+  let forcedSubmit = null
+  host.composer.submit = (sid, text) => { forcedSubmit = { sid, text }; return true }
+  const okForced = await T.submitUserText('neuer chat')
+  await sleep(10)
+  assert(okForced === true && forcedSubmit && forcedSubmit.sid === 'new', 'forced new chat submits to the fresh-draft composer')
+  host.__emit('message.start', { session_id: 'sess-old', payload: {} })
+  await sleep(10)
+  assert(T.meet.session === '', 'events of the previously active chat do not bind the forced new chat')
+  host.state.activeSessionId = { get: () => 'sess-new3' }
+  host.__emit('message.start', { session_id: 'sess-new3', payload: {} })
+  assert(T.meet.session === 'sess-new3', 'forced new chat binds to the newly focused session')
+  T.stopMeetingAndClose()
+  T.$meetBind.set('current')
   host.state.activeSessionId = origActive2
   host.composer.submit = (sid, text) => { submits.push({ sid, text }); return true }
   await sleep(10)
