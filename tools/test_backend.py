@@ -467,6 +467,11 @@ class PackIntegrationTest(unittest.TestCase):
             self.assertIn(needle, html, needle)
         self.assertNotIn("state.station = 'roam'\n    playLoop('Ponder')", html)
 
+    def test_procedural_relax(self):
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        for needle in ("PROC_RELAX_BONES", "startProceduralRelax", "updateProceduralRelax", "stopProceduralRelax", "if (name === 'Relax')"):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()

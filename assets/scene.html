@@ -185,6 +185,8 @@ let blinkPhase = 0
 let blinkT = 0
 let talkT = 0
 let emote = null
+const boneByNorm = new Map()
+let seatedEmotes = 0
 let clockDials = []
 let mediaNodes = []
 let photoTex = null
@@ -1493,9 +1495,13 @@ async function build(modules, einrichtung, aktionen, avatarName, avatarFileHint)
     }
   })
 
-  /* tail bones (procedural secondary motion) */
+  /* tail bones (procedural secondary motion) + bone lookup by normalized name */
   avatar.traverse((o) => {
-    if (o.isBone && TAIL_BONE_RE.test(o.name)) tailBones.push(o)
+    if (o.isBone) {
+      const norm = String(o.name || '').replace(/[^A-Za-z0-9_]/g, '')
+      if (norm && !boneByNorm.has(norm)) boneByNorm.set(norm, o)
+      if (TAIL_BONE_RE.test(o.name)) tailBones.push(o)
+    }
   })
   tailBones.sort((a, b) => a.name.localeCompare(b.name))
   tailBase = tailBones.map((b) => b.quaternion.clone())
@@ -1579,6 +1585,7 @@ function stopFreeStanding() {
 
 function startFreeStanding() {
   stopFreeStanding()
+  stopProceduralRelax()
   cancelPendingOnce()
   if (currentLoop && actions[currentLoop]) actions[currentLoop].stop()
   currentLoop = null
@@ -1659,6 +1666,147 @@ function updateFreeStanding(t) {
   if (t >= freeStand.nextAt) startFreeGesture(t)
 }
 
+/* ------------------------------------------------------------------ */
+/* Procedural relaxed sitting (desk idle/speaking)                      */
+/* ------------------------------------------------------------------ */
+
+/* Statt den kurzen Relax-Loop (1,54 s) endlos zu wiederholen, wird seine
+   Sitzpose eingefroren und die ganze Bewegung prozedural erzeugt — wie beim
+   Schweif: pro Knochen sanft interpolierte Zufalls-Ziele (Kopfdrehungen,
+   Gewichtsverlagerung, Arm-Zucken) plus ruhiges Atmen. Keine Schleife, keine
+   sichtbare Wiederholung. */
+const PROC_RELAX_BONES = {
+  Becken: [0.025, 0.05, 0.02],
+  Brust: [0.045, 0.06, 0.02],
+  Hals: [0.05, 0.16, 0.03],
+  Kopf: [0.075, 0.36, 0.06],
+  OberarmL: [0.10, 0.10, 0.06],
+  OberarmR: [0.10, 0.10, 0.06],
+  UnterarmL: [0.12, 0.08, 0.05],
+  UnterarmR: [0.12, 0.08, 0.05],
+  HandL: [0.08, 0.08, 0.05],
+  HandR: [0.08, 0.08, 0.05]
+}
+const procRelax = {
+  active: false,
+  action: null,
+  bones: [],
+  amps: [],
+  base: [],
+  cur: [],
+  from: [],
+  target: [],
+  moveAt: 0,
+  moveDur: 1,
+  nextAt: 0
+}
+const _pe = new THREE.Euler()
+const _pq = new THREE.Quaternion()
+
+function stopProceduralRelax() {
+  if (!procRelax.active) return
+  procRelax.active = false
+  try {
+    if (procRelax.action) {
+      procRelax.action.stopFading()
+      procRelax.action.stop()
+    }
+  } catch {}
+  procRelax.action = null
+  procRelax.bones = []
+  procRelax.base = []
+  procRelax.cur = []
+  procRelax.from = []
+  procRelax.target = []
+}
+
+function startProceduralRelax() {
+  stopFreeStanding()
+  stopProceduralRelax()
+  cancelPendingOnce()
+  if (currentLoop && actions[currentLoop]) actions[currentLoop].stop()
+  currentLoop = null
+  state.loop = 'Relax'
+  state.loopDur = 0
+  state.docked = false
+  syncModuleClips('__relax__', true)
+  const a = actions['Relax']
+  if (!a) return
+  a.stopFading()
+  a.reset()
+  a.setLoop(THREE.LoopOnce, 1)
+  a.clampWhenFinished = true
+  a.play()
+  a.paused = true
+  a.time = 0
+  a.setEffectiveWeight(1)
+  if (mixer) mixer.update(0)
+  const entries = Object.entries(PROC_RELAX_BONES)
+  procRelax.bones = []
+  procRelax.amps = []
+  procRelax.base = []
+  procRelax.cur = []
+  procRelax.from = []
+  procRelax.target = []
+  for (const [name, amp] of entries) {
+    const bone = boneByNorm.get(name)
+    if (!bone) continue
+    procRelax.bones.push(bone)
+    procRelax.amps.push(amp)
+    procRelax.base.push(bone.quaternion.clone())
+    procRelax.cur.push([0, 0, 0])
+    procRelax.from.push([0, 0, 0])
+    procRelax.target.push([0, 0, 0])
+  }
+  if (!procRelax.bones.length) {
+    a.stop()
+    return
+  }
+  procRelax.active = true
+  procRelax.action = a
+  const t = clock.elapsedTime
+  procRelax.moveAt = t
+  procRelax.moveDur = 0.01
+  procRelax.nextAt = t + 2 + Math.random() * 4
+  report()
+}
+
+function updateProceduralRelax(t) {
+  if (!procRelax.active) return
+  if (seatedEmotes > 0) return
+  if (t >= procRelax.nextAt) {
+    for (let i = 0; i < procRelax.bones.length; i++) {
+      procRelax.from[i] = procRelax.cur[i].slice()
+      const amp = procRelax.amps[i]
+      procRelax.target[i] = [
+        (Math.random() * 2 - 1) * amp[0],
+        (Math.random() * 2 - 1) * amp[1],
+        (Math.random() * 2 - 1) * amp[2]
+      ]
+    }
+    procRelax.moveAt = t
+    procRelax.moveDur = 1.1 + Math.random() * 2.2
+    procRelax.nextAt = t + procRelax.moveDur + 2.5 + Math.random() * 5.5
+  }
+  let p = (t - procRelax.moveAt) / procRelax.moveDur
+  if (p > 1) p = 1
+  if (p < 0) p = 0
+  const sm = p * p * (3 - 2 * p)
+  for (let i = 0; i < procRelax.bones.length; i++) {
+    const bone = procRelax.bones[i]
+    const cur = procRelax.cur[i]
+    for (let k = 0; k < 3; k++) cur[k] = procRelax.from[i][k] + (procRelax.target[i][k] - procRelax.from[i][k]) * sm
+    let x = cur[0], y = cur[1], z = cur[2]
+    const nm = String(bone.name || '')
+    if (nm === 'Brust') x += Math.sin(t * 1.05) * 0.014 + Math.sin(t * 0.37 + 1.3) * 0.006
+    else if (nm === 'Kopf') { x += Math.sin(t * 0.55 + 0.7) * 0.02; y += Math.sin(t * 0.31) * 0.035 }
+    else if (nm === 'Becken') y += Math.sin(t * 0.23 + 2.1) * 0.012
+    _pe.set(x, y, z, 'XYZ')
+    _pq.setFromEuler(_pe)
+    bone.quaternion.copy(procRelax.base[i]).multiply(_pq)
+  }
+}
+
 let pendingOnce = null
 
 function cancelPendingOnce() {
@@ -1692,8 +1840,14 @@ function syncModuleClips(name, loop) {
 
 function playLoop(name) {
   if (!actions[name]) return
+  if (name === 'Relax' && procRelax.active && !pendingOnce) return
   if (currentLoop === name && !pendingOnce) return
+  if (name === 'Relax') {
+    startProceduralRelax()
+    return
+  }
   stopFreeStanding()
+  stopProceduralRelax()
   if (name === 'PanelUse') { panelTouchArmed = true; panelTouchDone = false }
   cancelPendingOnce()
   if (currentLoop && actions[currentLoop]) actions[currentLoop].stop()
@@ -1722,6 +1876,7 @@ function playOnceThen(name, after, afterFn) {
     return
   }
   stopFreeStanding()
+  stopProceduralRelax()
   cancelPendingOnce()
   if (name === 'PanelUse') { panelTouchArmed = true; panelTouchDone = false }
   if (currentLoop && actions[currentLoop]) actions[currentLoop].stop()
@@ -1784,11 +1939,12 @@ function playSeatedBodyEmote(name) {
   act.setEffectiveWeight(0.9)
   act.fadeIn(0.18)
   act.play()
+  seatedEmotes += 1
   const onFin = (e) => {
     if (e.action !== act) return
     mixer.removeEventListener('finished', onFin)
     act.fadeOut(0.2)
-    setTimeout(() => { try { act.stop() } catch {} }, 220)
+    setTimeout(() => { try { act.stop() } catch {}; seatedEmotes = Math.max(0, seatedEmotes - 1) }, 220)
   }
   mixer.addEventListener('finished', onFin)
   return true
@@ -2047,6 +2203,7 @@ function tick() {
   const t = clock.elapsedTime
   if (mixer) mixer.update(dt)
   for (const ma of moduleAnims) ma.mixer.update(dt)
+  if (state.built) updateProceduralRelax(t)
   if (panelTouchArmed && !panelTouchDone && actions['PanelUse'] && actions['PanelUse'].isRunning()) {
     const tP = actions['PanelUse'].time || 0
     if (tP >= 0.85 && tP < 1.45) { panelTouchDone = true; changePanelColor() }
