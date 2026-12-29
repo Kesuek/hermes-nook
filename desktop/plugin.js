@@ -341,6 +341,51 @@ function streamFinish(text) {
   return m.text
 }
 
+/* Meeting reply reveal: text is buffered while the model thinks/streams and
+   only starts appearing in the meeting chat when the spoken audio actually
+   starts (see startMeetReveal). Then it streams at a readable pace. */
+const meetReveal = { pending: false, started: false, buffered: '', final: '', done: false, shown: 0, timer: null }
+function resetMeetReveal() {
+  if (meetReveal.timer) { clearInterval(meetReveal.timer); meetReveal.timer = null }
+  meetReveal.pending = false
+  meetReveal.started = false
+  meetReveal.buffered = ''
+  meetReveal.final = ''
+  meetReveal.done = false
+  meetReveal.shown = 0
+}
+function meetRevealTick() {
+  if (!meetReveal.started) return
+  const target = meetReveal.done ? meetReveal.final : meetReveal.buffered
+  if (!streamMsg) streamBegin()
+  if (meetReveal.shown < target.length) {
+    const step = Math.max(2, Math.ceil(target.length / 120))
+    const next = target.slice(meetReveal.shown, meetReveal.shown + step)
+    meetReveal.shown += next.length
+    streamDelta(next)
+  }
+  if (meetReveal.done && meetReveal.shown >= meetReveal.final.length) {
+    if (meetReveal.timer) { clearInterval(meetReveal.timer); meetReveal.timer = null }
+    const final = meetReveal.final
+    meetReveal.started = false
+    meetReveal.pending = false
+    streamFinish(final)
+  }
+}
+function startMeetReveal(epoch) {
+  if (epoch != null && epoch !== meet.epoch) return
+  if (!$meeting.get()) return
+  if (meetReveal.started) return
+  meetReveal.started = true
+  meetReveal.pending = false
+  if (!meetReveal.timer) meetReveal.timer = setInterval(meetRevealTick, 35)
+  meetRevealTick()
+}
+function speechWillSpeak() {
+  const ttsCfg = ($settings.get() && $settings.get().tts) || {}
+  return $meeting.get() && !$mutedAgent.get() && ttsCfg.enabled !== false && !!meet.session
+}
+
 /* ------------------------------------------------------------------ */
 /* Meeting audio: Mic + VAD -> /stt -> Session; Reply -> /tts -> Audio */
 /* ------------------------------------------------------------------ */
@@ -576,10 +621,27 @@ function micTick() {
 function safeSubmit(sid, text) {
   const target = String(sid || '').trim()
   if (!target) return Promise.resolve(false) // fail closed: no confirmed recipient
+  const voiceBody = () => ({ session_id: target, text, surface: 'voice-live' })
   const viaRpc = () =>
     target === 'new'
       ? Promise.resolve(false) // a draft has no session id to address — only the composer surface can claim it
-      : host.request('prompt.submit', { session_id: target, text }).then(() => true).catch(() => false)
+      : host.request('prompt.submit', voiceBody()).then(() => true).catch(() => false)
+  const viaComposer = () => {
+    if (!(host.composer && typeof host.composer.submit === 'function')) return Promise.resolve(false)
+    try {
+      const res = host.composer.submit(target, text)
+      const done = res && typeof res.then === 'function' ? res : Promise.resolve(res)
+      return done.then((ok) => (ok ? true : viaRpc())).catch(() => false)
+    } catch {
+      return Promise.resolve(false)
+    }
+  }
+  /* Im Meeting zuerst der Gateway-RPC mit surface=voice-live: der Backend-
+     Hinweis bringt dem Modell den gesprochenen Stil bei (natuerliche kurze
+     Saetze, keine Pfade/IDs/Markdown) — der Chattext bleibt dabei synchron. */
+  if ($meeting.get()) {
+    return viaRpc().then((ok) => (ok ? true : viaComposer()))
+  }
   if (host.composer && typeof host.composer.submit === 'function') {
     try {
       const res = host.composer.submit(target, text)
@@ -858,6 +920,17 @@ function cleanForSpeech(text) {
   const lang = isGermanText(t) ? SPEECH_DE : SPEECH_EN
   for (const [re, rep] of SPEECH_GENERIC) t = t.replace(re, rep)
   for (const [re, rep] of lang) t = t.replace(re, rep)
+  /* Technische Protokollsaetze (IDs, Keys, Pfade, Code-Tokens) nicht vorlesen —
+     gesprochen wird nur die natuerliche Konversation. */
+  t = t
+    .split(/(?<=[.!?…])\s+/)
+    .filter((sent) => !(/[A-Za-z0-9]+_[A-Za-z0-9_]+/.test(sent) ||
+      /\b\d{8}_\d{6}/.test(sent) ||
+      /\b[0-9a-f]{6,}\b/i.test(sent) ||
+      /\b\w+\.(?:py|js|ts|tsx|json|md|txt|glb|png|jpg|log|yaml|yml|csv|sh|db|sqlite)\b/i.test(sent) ||
+      /\b\w+:\s*(?:true|false|null)\b/i.test(sent) ||
+      /\b(?:null|undefined|true|false)\b/.test(sent)))
+    .join(' ')
   /* Satzzeichen normalisieren: doppelte Kommas, Klammern → Kommapausen */
   t = t.replace(/[()\[\]{}]/g, ', ')
   t = t.replace(/\s*,\s*,+/g, ', ')
@@ -903,7 +976,7 @@ async function synthSentence(text) {
   return URL.createObjectURL(new Blob([bytes], { type: r.mime || 'audio/wav' }))
 }
 
-async function playClip(url, epoch) {
+async function playClip(url, epoch, onStart) {
   if (epoch !== speechEpoch) return
   const audio = new Audio(url)
   meet.audio = audio
@@ -930,12 +1003,14 @@ async function playClip(url, epoch) {
     meet.stopAudioResolve = done
     audio.onended = done
     audio.onerror = done
-    audio.play().then(() => {}, () => done())
+    let announced = false
+    const announce = () => { if (!announced) { announced = true; if (typeof onStart === 'function') { try { onStart() } catch {} } } }
+    audio.play().then(() => announce(), () => done())
   })
   if (meet.audio === audio) meet.audio = null
 }
 
-async function speak(text, opts) {
+async function speak(text, opts, onStart) {
   const interim = !!(opts && opts.interim)
   const ttsCfg = ($settings.get() && $settings.get().tts) || {}
   if (ttsCfg.enabled === false) return
@@ -980,7 +1055,7 @@ async function speak(text, opts) {
       $phase.set('speaking')
       postScene({ t: 'phase', value: 'speaking' })
     }
-    await playClip(url, epoch)
+    await playClip(url, epoch, i === 0 && !interim ? onStart : null)
     try {
       URL.revokeObjectURL(url)
     } catch {}
@@ -1138,6 +1213,7 @@ async function startMeetingAudio() {
 
 function stopMeetingAudio() {
   meetAckDisarm()
+  resetMeetReveal()
   meet.epoch += 1
   meet.session = ''
   meet.pendingNew = false
@@ -2761,7 +2837,13 @@ function bindEvents(ctx) {
       touchActivity()
       if (!$meeting.get()) return // no meeting -> the Nook transcript stays untouched
       meetTurnEpoch = meet.epoch
-      streamBegin()
+      resetMeetReveal()
+      if (speechWillSpeak()) {
+        meetReveal.pending = true
+        meetReveal.buffered = ''
+      } else {
+        streamBegin()
+      }
       meetAckDisarm()
       meetAckArm(meet.epoch)
       bump('thinking', 20000)
@@ -2776,7 +2858,12 @@ function bindEvents(ctx) {
       const p = (ev && ev.payload) || {}
       if (typeof p.text === 'string' && p.text) {
         meetAck.replySeen = true // model is speaking a reply: no more interim lines this turn
-        streamDelta(p.text)
+        if (meetReveal.pending || meetReveal.started) {
+          meetReveal.buffered += p.text
+          if (meetReveal.started) meetRevealTick()
+        } else {
+          streamDelta(p.text)
+        }
       }
       bump('working', 8000)
     }),
@@ -2810,8 +2897,23 @@ function bindEvents(ctx) {
       meetAckDisarm()
       const payload = (ev && ev.payload) || {}
       const text = typeof payload.text === 'string' ? payload.text : ''
-      const finalText = streamFinish(text)
       meetTurnEpoch = -1
+      if (meetReveal.pending || meetReveal.started) {
+        /* Text bleibt gepuffert, bis die Sprachausgabe wirklich ansetzt. */
+        meetReveal.final = text || meetReveal.buffered
+        meetReveal.done = true
+        if (meetReveal.final) {
+          const ep = meet.epoch
+          void speak(meetReveal.final, null, () => startMeetReveal(ep))
+            .catch(() => {})
+            .finally(() => startMeetReveal(ep))
+        } else {
+          startMeetReveal(meet.epoch)
+          bump('speaking', 3000)
+        }
+        return
+      }
+      const finalText = streamFinish(text)
       if (finalText) {
         void speak(finalText)
       } else {

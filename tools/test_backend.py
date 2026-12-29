@@ -557,6 +557,11 @@ class PackIntegrationTest(unittest.TestCase):
         for needle in ("filesCabinetList", "chooseFilesCabinet", "state.cabinets.push", "lastFilesCabinetInst", "otherCabinet", "keyCounts[it.key]"):
             self.assertIn(needle, html, needle)
 
+    def test_meeting_natural_speech_and_reveal(self):
+        js = (API_PATH.parent.parent / "desktop" / "plugin.js").read_text(encoding="utf-8")
+        for needle in ("surface: 'voice-live'", "startMeetReveal", "meetReveal.pending", "Technische Protokollsaetze", "speechWillSpeak"):
+            self.assertIn(needle, js, needle)
+
 
 if __name__ == "__main__":
     unittest.main()

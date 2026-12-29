@@ -329,6 +329,7 @@ restHook = (path) => {
   return undefined
 }
 submits.length = 0
+rpcCalls.length = 0
 T.$chat.set([])
 T.startMeeting()
 await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
@@ -341,7 +342,8 @@ pendingStt2({ ok: true, transcript: 'bound hello' })
 pendingStt2 = null
 await sleep(50)
 restHook = null
-assert(submits.length === 1 && submits[0].sid === 'sess-1' && submits[0].text === 'bound hello', 'transcript goes to the original meeting session')
+const rpcHit = rpcCalls.find((c) => c.method === 'prompt.submit')
+assert(submits.length === 0 && rpcHit && rpcHit.args.session_id === 'sess-1' && rpcHit.args.text === 'bound hello' && rpcHit.args.surface === 'voice-live', 'transcript goes to the original meeting session via voice-live RPC')
 assert(T.$chat.get().filter((m) => m.who === 'user' && m.text === 'bound hello').length === 1, 'confirmed transcript pushed once')
 /* unmounted composer (Nook tab in front): composer answers false, the same
    CONFIRMED session id is submitted over the gateway RPC; a hard failure
@@ -411,11 +413,15 @@ host.__emit('message.complete', { session_id: 'sess-1', payload: { text: 'Eigene
 await waitFor(() => ttsPaths.length > 0)
 assert(ttsPaths.length > 0, 'reply for the bound session is spoken')
 await sleep(60)
-/* turn/epoch binding + restart stops old playback and resets chat */
+/* turn/epoch binding + streaming starts with the spoken audio, restart resets */
 const before = ttsPaths.length
 host.__emit('message.start', { session_id: 'sess-1', payload: {} })
 host.__emit('message.delta', { session_id: 'sess-1', payload: { text: 'halbes' } })
-assert(T.$chat.get().some((m) => String(m.text || '').includes('halbes')), 'delta streams in the current turn')
+assert(!T.$chat.get().some((m) => String(m.text || '').includes('halbes')), 'delta stays buffered until speech starts')
+host.__emit('message.complete', { session_id: 'sess-1', payload: { text: 'halbes Ende.' } })
+await waitFor(() => T.$chat.get().some((m) => String(m.text || '').includes('halbes Ende.')), 2000)
+assert(ttsPaths.length === before + 1, 'reply was spoken once')
+const beforeRestart = ttsPaths.length
 T.startMeeting() // restart while the meeting is running
 await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
 assert(T.$chat.get().length === 0, 'restart clears the old chat')
@@ -423,7 +429,7 @@ host.__emit('message.delta', { session_id: 'sess-1', payload: { text: 'alt-fragm
 host.__emit('message.complete', { session_id: 'sess-1', payload: { text: 'alte antwort' } })
 await sleep(80)
 assert(T.$chat.get().length === 0, 'late delta/complete of the old turn is ignored after restart')
-assert(ttsPaths.length === before, 'old turn reply is not spoken after restart')
+assert(ttsPaths.length === beforeRestart, 'old turn reply is not spoken after restart')
 /* running playback is stopped by a meeting restart */
 const audiosBefore = []
 const OldAudio = globalThis.Audio
@@ -523,7 +529,7 @@ console.log('chat/draft bound to meeting lifetime: ok')
   assert(T.meet.session === 'sess-new' && T.meet.pendingNew === false, 'first turn of the now-reportedly-focused new session binds the meeting')
   host.__emit('message.delta', { session_id: 'sess-new', payload: { text: 'antwort' } })
   host.__emit('message.complete', { session_id: 'sess-new', payload: { text: 'antwort fertig' } })
-  await sleep(60)
+  await waitFor(() => T.$chat.get().some((m) => m.who === 'agent' && String(m.text).includes('antwort fertig')), 2000)
   assert(T.$chat.get().some((m) => m.who === 'agent' && String(m.text).includes('antwort')), 'new session turn shows in the chat')
   /* voice path on a fresh draft also targets new */
   T.stopMeetingAndClose()
@@ -617,7 +623,7 @@ console.log('chat/draft bound to meeting lifetime: ok')
   host.__emit('message.start', { session_id: 'sess-created', payload: {} })
   host.__emit('message.delta', { session_id: 'sess-created', payload: { text: 'antwort' } })
   host.__emit('message.complete', { session_id: 'sess-created', payload: { text: 'antwort fertig' } })
-  await sleep(40)
+  await waitFor(() => T.$chat.get().some((m) => m.who === 'agent' && String(m.text).includes('antwort fertig')), 2000)
   assert(T.$chat.get().some((m) => m.who === 'agent' && String(m.text).includes('antwort')), 'event from created session shows in meeting chat')
   T.stopMeetingAndClose()
   host.request = (method, args) => { rpcCalls.push({ method, args }); return Promise.resolve({}) }
