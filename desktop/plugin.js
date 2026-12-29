@@ -958,31 +958,31 @@ function cleanForSpeech(text) {
   const lang = isGermanText(t) ? SPEECH_DE : SPEECH_EN
   for (const [re, rep] of SPEECH_GENERIC) t = t.replace(re, rep)
   for (const [re, rep] of lang) t = t.replace(re, rep)
-  /* Technische Protokollsaetze (IDs, Keys, Pfade, Code-Tokens) nicht vorlesen —
-     gesprochen wird nur die natuerliche Konversation. */
+  /* Technische Einzelteile (IDs, Pfade, Dateinamen, Code-Tokens) im Satz
+     entfernen statt ganze Saetze zu streichen — Aussagen bleiben, Protokoll
+     wird nicht vorgelesen. */
   t = t
+    .replace(/\b\d{8}_\d{6}\b/g, ' ')
+    .replace(/\S*\/\S+/g, ' ')
+    .replace(/\b[\w.-]+\.(?:py|js|mjs|ts|tsx|json|md|txt|glb|png|jpg|jpeg|log|yaml|yml|csv|sh|db|sqlite|html|css)\b/gi, ' ')
+    .replace(/\b[A-Za-z0-9]+_[A-Za-z0-9_]+\b/g, ' ')
+    .replace(/\b[0-9a-f]{8,}\b/gi, ' ')
+    .replace(/\b\w+:\s*(?:true|false|null)\b/gi, ' ')
+    .replace(/\b(?:null|undefined|true|false)\b/gi, ' ')
     .split(/(?<=[.!?…])\s+/)
-    .filter((sent) => !(/[A-Za-z0-9]+_[A-Za-z0-9_]+/.test(sent) ||
-      /\b\d{8}_\d{6}/.test(sent) ||
-      /\b[0-9a-f]{6,}\b/i.test(sent) ||
-      /\b\w+\.(?:py|js|ts|tsx|json|md|txt|glb|png|jpg|log|yaml|yml|csv|sh|db|sqlite)\b/i.test(sent) ||
-      /\b\w+:\s*(?:true|false|null)\b/i.test(sent) ||
-      /\b(?:null|undefined|true|false)\b/.test(sent)))
+    .filter((sent) => sent.replace(/[^\p{L}\p{N}]/gu, '').length > 0)
     .join(' ')
   /* Satzzeichen normalisieren: doppelte Kommas, Klammern → Kommapausen */
   t = t.replace(/[()\[\]{}]/g, ', ')
   t = t.replace(/\s*,\s*,+/g, ', ')
   t = t.replace(/([.!?])[,\s]+/g, '$1 ')
+  t = t.replace(/,\s*(?=[.!?])/g, '')
+  t = t.replace(/\b(?:in|unter|aus|auf|von|bei|nach|zu|im|am)\s*(?=[.!?,;])/gi, '')
   t = t.replace(/\s+,/g, ',')
+  t = t.replace(/\s+([.!?,;])/g, '$1')
   t = t.replace(/\.\s*\.\s*\./g, '.')
   t = t.replace(/\s+/g, ' ').trim()
   if (!t) return ''
-  /* Kurz halten: gesprochen wird nur der Anfang (max ~300 Zeichen, max 3 Sätze). */
-  if (t.length > 300) {
-    const cut = t.slice(0, 300)
-    const dot = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '))
-    t = dot > 60 ? cut.slice(0, dot + 1) : cut.slice(0, 280).replace(/[,;:]?\s*\S*$/, '') + '.'
-  }
   return t
 }
 
@@ -1002,7 +1002,7 @@ function splitSentences(text) {
       out.push(part)
     }
   }
-  return out.slice(0, 3)
+  return out
 }
 
 async function synthSentence(text) {

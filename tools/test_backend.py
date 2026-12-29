@@ -559,8 +559,32 @@ class PackIntegrationTest(unittest.TestCase):
 
     def test_meeting_natural_speech_and_reveal(self):
         js = (API_PATH.parent.parent / "desktop" / "plugin.js").read_text(encoding="utf-8")
-        for needle in ("surface: 'voice-live'", "startMeetReveal", "meetReveal.pending", "Technische Protokollsaetze", "speechWillSpeak"):
+        for needle in ("surface: 'voice-live'", "startMeetReveal", "meetReveal.pending", "speechWillSpeak",
+                       "Technische Einzelteile"):
             self.assertIn(needle, js, needle)
+        # full cleaned reply is spoken: no 3-sentence / 300-char cut any more
+        self.assertNotIn("return out.slice(0, 3)", js)
+        self.assertNotIn("Kurz halten: gesprochen wird nur der Anfang", js)
+        # node cross-check with real samples (skipped when node is unavailable)
+        try:
+            node = subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=5)
+        except Exception:
+            node = None
+        if node and node.returncode == 0:
+            k = js.index("const SPEECH_GENERIC")
+            j = js.index("async function synthSentence")
+            script = js[k:j] + """
+const sample = "Der TV war noch an im Hintergrund, ich hab ihn ausgeschaltet. Die Dateien liegen unter /home/felix/x und die Config ist in settings.json. Sprechen wir weiter. Noch ein letzter Satz.";
+const out = cleanForSpeech(sample);
+console.log(JSON.stringify({ out, sentences: splitSentences(out) }));
+"""
+            r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            res = json.loads(r.stdout)
+            self.assertIn("Noch ein letzter Satz", res["out"])
+            self.assertNotIn("settings.json", res["out"])
+            self.assertNotIn("/home/felix/x", res["out"])
+            self.assertGreaterEqual(len(res["sentences"]), 3)
 
     def test_media_playlists_and_room_config(self):
         aio = __import__("asyncio")
