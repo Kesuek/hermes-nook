@@ -574,6 +574,16 @@ const STATIONS = {
 
 const walker = { path: [], idx: 0, station: '', active: false, speed: 1.15 }
 
+/* Arbeits-Pausen: Bei langem Denken/Arbeiten nicht ewig im Type-Loop kleben,
+   sondern im Wechsel tippen -> Fenster (LookOut) -> umherlaufen + Ponder ->
+   Aktenschrank (Rummage) -> zurück an den Schreibtisch. */
+const WORK_BREAKS = [
+  { station: 'window', min: 7, max: 10 },
+  { station: 'roam', min: 9, max: 13 },
+  { station: 'files', min: 6, max: 9 }
+]
+const workBreakState = { active: null, nextAt: 0, idx: 0 }
+
 /* Wahlloses Umherwandern: zufällige freie, erreichbare Zelle im Raum. */
 function gotoRandomSpot() {
   if (!navGrid || !avatar) return
@@ -1020,14 +1030,75 @@ function runCmd(name, value) {
 
 function mixerRootClips() { return clipsRef }
 
+function workBreakDuration() {
+  return 18 + Math.random() * 14 // 18–32 s am Schreibtisch, dann Pause
+}
+
+function startWorkBreak(t) {
+  const n = WORK_BREAKS.length
+  for (let tries = 0; tries < n; tries++) {
+    const b = WORK_BREAKS[workBreakState.idx % n]
+    workBreakState.idx += 1
+    if (b.station === 'roam') {
+      gotoRandomSpot()
+      if (state.walking) {
+        workBreakState.active = { station: 'roam', until: 0, min: b.min, max: b.max }
+        return
+      }
+    } else {
+      gotoStation(b.station)
+      if (state.lastGo && state.lastGo.ok) {
+        workBreakState.active = { station: b.station, until: 0, min: b.min, max: b.max }
+        return
+      }
+    }
+  }
+  workBreakState.nextAt = t + 10 // keine Station erreichbar -> gleich nochmal
+}
+
+/* Läuft jeden Frame: startet Pausen, hält die Pausenzeit und holt ihn
+   anschließend an den Schreibtisch zurück. */
+function updateWorkBreaks(t) {
+  const p = state.phase
+  const workingPhase = p === 'thinking' || p === 'working'
+  if (!workingPhase) { workBreakState.active = null; return }
+  if (walker.active) return
+  const wb = workBreakState.active
+  if (wb) {
+    if (state.station !== wb.station) {
+      /* manuell wegkommandiert o. ä. — Pause verwerfen, nicht hinterherziehen */
+      workBreakState.active = null
+      workBreakState.nextAt = t + workBreakDuration()
+      return
+    }
+    if (!wb.until) { wb.until = t + wb.min + Math.random() * (wb.max - wb.min); return }
+    if (t >= wb.until) {
+      workBreakState.active = null
+      gotoStation('desk')
+      workBreakState.nextAt = t + workBreakDuration()
+    }
+    return
+  }
+  if (state.station === 'desk' && t >= workBreakState.nextAt) startWorkBreak(t)
+}
+
 function applyPhaseAction() {
   if (!state.built || !mixer) return
   if (walker.active) return
   /* Sprechen, Denken und Arbeiten passieren am Schreibtisch: steht er gerade
      woanders (Living-Runde, Aktenschrank …), geht er hin und tippt/entspannt.
+     Während einer laufenden Arbeits-Pause (Fenster/Roam/Aktenschrank) darf er
+     dort bleiben, bis die Pause vorbei ist (updateWorkBreaks holt ihn zurück).
      Nur freies Umherwandern (phase 'living') / Idle lässt ihn, wo er ist;
      explizite nook_scene-Kommandos bleiben unberührt (kein Phasenwechsel). */
-  if ((state.phase === 'speaking' || state.phase === 'thinking' || state.phase === 'working') && state.station !== 'desk') {
+  const workingPhase = state.phase === 'thinking' || state.phase === 'working'
+  if (!workingPhase && state.phase !== 'speaking') {
+    workBreakState.active = null
+    workBreakState.nextAt = 0
+  }
+  if (workingPhase && workBreakState.active) return
+  if ((state.phase === 'speaking' || workingPhase) && state.station !== 'desk') {
+    workBreakState.active = null
     gotoStation('desk')
     return
   }
@@ -1038,8 +1109,13 @@ function applyPhaseAction() {
 }
 
 function setPhase(p) {
+  const prevPhase = state.phase
   state.phase = p
   if (!state.built || !mixer) return
+  if ((p === 'working' || p === 'thinking') && prevPhase !== 'working' && prevPhase !== 'thinking') {
+    workBreakState.active = null
+    workBreakState.nextAt = clock.elapsedTime + workBreakDuration()
+  }
   applyPhaseAction()
   /* mimik base */
   if (p === 'thinking') {
@@ -1123,6 +1199,7 @@ function tick() {
   if (mixer) mixer.update(dt)
   for (const ma of moduleAnims) ma.mixer.update(dt)
   if (state.built) stepWalker(dt)
+  if (state.built) updateWorkBreaks(t)
   updateTail(t, state.walking ? 1.5 : state.phase === 'speaking' ? 1.0 : 0.45)
   if (emote && t >= emote.until) clearEmote()
   if (!state.docked) {
