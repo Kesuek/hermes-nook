@@ -1113,12 +1113,26 @@ function meetAckTick() {
 
 async function startMeetingAudio() {
   meet.epoch += 1
+  const ep = meet.epoch
   meet.busy = false
-  meet.session = meet.forceNew ? '' : watchedSessionId()
   meet.pendingNew = false
   meet.pendingNewAt = 0
   meet.preSubmitLive = ''
   $voiceMsg.set('')
+  if (meet.forceNew) {
+    /* "Neuer Chat" chosen in the popup: create the session immediately at
+       meeting start and bind to its confirmed runtime id — submissions then
+       address a real session, even while the Nook tab hides the composer. */
+    meet.session = ''
+    const created = await createFreshSession()
+    if (ep !== meet.epoch) return
+    if (created) {
+      meet.session = created
+      meet.forceNew = false
+    }
+  } else {
+    meet.session = watchedSessionId()
+  }
   if (!$mutedUser.get()) await startMic()
 }
 
