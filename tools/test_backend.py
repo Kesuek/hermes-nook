@@ -279,6 +279,11 @@ class BedClipTest(unittest.TestCase):
         self.assertAlmostEqual(x, 0.775, delta=0.03)
         self.assertAlmostEqual(z, 0.037, delta=0.03)
 
+    def test_phase_events_do_not_cut_transition_clips(self):
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text()
+        self.assertIn("if (pendingOnce) return", html)
+        self.assertIn("playOnceThen('Sit', null, () => applyPhaseAction())", html)
+
     def test_scene_trims_bed_clips_and_uses_einstieg(self):
         html = (API_PATH.parent.parent / "assets" / "scene.html").read_text()
         self.assertIn("BED_CLIP_TRIMS", html)

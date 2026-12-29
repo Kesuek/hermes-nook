@@ -742,8 +742,9 @@ function arriveStation() {
   }
   state.station = station
   if (station === 'desk') {
-    const wantType = state.phase === 'thinking' || state.phase === 'working'
-    playOnceThen('Sit', wantType ? 'Type' : 'Relax')
+    /* Erst Sit zu Ende spielen; welche Loop danach folgt, entscheidet die dann
+       aktuelle Phase (sonst bricht ein Phase-Event das Hinsetzen sofort ab). */
+    playOnceThen('Sit', null, () => applyPhaseAction())
   } else if (def.enter && def.enter.length > 1) {
     playOnceThenChain(def.enter, def.loop)
   } else if (def.enter && def.enter.length) {
@@ -1118,6 +1119,10 @@ function updateWorkBreaks(t) {
 function applyPhaseAction() {
   if (!state.built || !mixer) return
   if (walker.active) return
+  /* Laufende Übergangs-Clips (Sit beim Ankommen, Lie beim Einsteigen, GetUp/
+     DockExit beim Verlassen) nicht von einem Phase-Event abschneiden — sonst
+     springt er z. B. aus dem Liegen direkt in Walk oder aus dem Stehen in Type. */
+  if (pendingOnce) return
   /* Sprechen, Denken und Arbeiten passieren am Schreibtisch: steht er gerade
      woanders (Living-Runde, Aktenschrank …), geht er hin und tippt/entspannt.
      Während einer laufenden Arbeits-Pause (Fenster/Roam/Aktenschrank) darf er
