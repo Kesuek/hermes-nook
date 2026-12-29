@@ -165,5 +165,77 @@ class TtsCleanupTest(unittest.TestCase):
             self.assertFalse(part.exists(), "TTS part temp file must be deleted")
 
 
+class DeskSitClipTest(unittest.TestCase):
+    """The authored Sit clip contains sit -> roll forward -> roll back -> stand.
+    The desk entry trims it at 2.5 s (seated, rolled forward); Relax/Type must
+    continue from that exact pose, for the avatar and the DeskChair module."""
+
+    ROOM = API_PATH.parent.parent / "assets" / "room"
+
+    @staticmethod
+    def _load(path):
+        import json, struct
+
+        data = path.read_bytes()
+        assert data[:4] == b"glTF"
+        off, j, binc = 12, None, b""
+        while off + 8 <= len(data):
+            clen, ctype = struct.unpack_from("<II", data, off)
+            chunk = data[off + 8 : off + 8 + clen]
+            if ctype == 0x4E4F534A:
+                j = json.loads(chunk)
+            elif ctype == 0x004E4942:
+                binc = chunk
+            off += 8 + clen
+        return j, binc
+
+    @staticmethod
+    def _acc(j, b, i):
+        import struct
+
+        a = j["accessors"][i]
+        bv = j["bufferViews"][a["bufferView"]]
+        n = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[a["type"]]
+        off = bv.get("byteOffset", 0) + a.get("byteOffset", 0)
+        return [struct.unpack_from("<" + "f" * n, b, off + 4 * n * k) for k in range(a["count"])]
+
+    def _pose(self, j, b, clip, tsec):
+        import bisect
+
+        out = {}
+        for c in clip["channels"]:
+            node = j["nodes"][c["target"]["node"]]["name"]
+            path = c["target"]["path"]
+            s = clip["samplers"][c["sampler"]]
+            t = [x[0] for x in self._acc(j, b, s["input"])]
+            v = self._acc(j, b, s["output"])
+            if tsec <= t[0]:
+                val = v[0]
+            elif tsec >= t[-1]:
+                val = v[-1]
+            else:
+                i = bisect.bisect_right(t, tsec) - 1
+                f = (tsec - t[i]) / (t[i + 1] - t[i])
+                val = tuple(v[i][k] * (1 - f) + v[i + 1][k] * f for k in range(len(v[i])))
+            out[(node, path)] = val
+        return out
+
+    def test_sit_cut_matches_relax_start(self):
+        for name in ("Animations-no-tail.glb", "DeskChair.glb"):
+            j, b = self._load(self.ROOM / name)
+            clips = {a["name"]: a for a in j["animations"]}
+            cut = self._pose(j, b, clips["Sit"], 2.5)
+            loop = self._pose(j, b, clips["Relax"], 0.0)
+            shared = [k for k in cut if k in loop]
+            self.assertTrue(shared, name)
+            worst = max(max(abs(x - y) for x, y in zip(cut[k], loop[k])) for k in shared)
+            self.assertLess(worst, 0.05, f"{name}: Sit@2.5 != Relax@0 ({worst:.3f})")
+
+    def test_scene_trims_desk_sit_for_avatar_and_modules(self):
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text()
+        self.assertIn("const DESK_SIT_CUT_SEC = 2.5", html)
+        self.assertGreaterEqual(html.count("trimDeskSitClip(c)"), 2, "avatar + module clip loaders must both trim Sit")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -260,7 +260,7 @@ async function applyLayout(src) {
     if (gltf.animations && gltf.animations.length) {
       const mm = new THREE.AnimationMixer(root)
       const acts = {}
-      for (const c of gltf.animations) acts[c.name] = mm.clipAction(c)
+      for (const c of gltf.animations) acts[c.name] = mm.clipAction(trimDeskSitClip(c))
       moduleAnims.push({ key: it.key, mixer: mm, actions: acts })
     }
     moduleRoots[it.key] = root
@@ -294,6 +294,18 @@ function setShape(name, v) {
   for (const it of list) {
     if (it.m && it.i >= 0 && it.i < it.m.length) it.m[it.i] = v
   }
+}
+
+/* Das Sit-Clip-Asset enthält Sitzen -> vorrollen -> zurückrollen -> aufstehen
+   (endet wieder in der Stehpose, 5.08 s). Für den Schreibtisch zählt nur der
+   gesessene, vorgezogene Teil bis t = 2.5 s; dort schließt der Loop (Relax/Type)
+   nahtlos an. Gilt für Avatar- UND Möbel-Clip (DeskChair „Stuhlbewegung"). */
+const DESK_SIT_CUT_SEC = 2.5
+const DESK_SIT_FPS = 24
+function trimDeskSitClip(clip) {
+  if (!clip || clip.name !== 'Sit' || !(clip.duration > DESK_SIT_CUT_SEC + 0.05)) return clip
+  const endFrame = Math.round(DESK_SIT_CUT_SEC * DESK_SIT_FPS) + 1 // inkl. Frame 60 = 2.5 s
+  return THREE.AnimationUtils.subclip(clip, 'Sit', 0, endFrame, DESK_SIT_FPS)
 }
 
 function anchorWorld(root, a) {
@@ -806,7 +818,7 @@ async function build(modules, einrichtung, aktionen, avatarName, avatarFileHint)
   clipsRef = clips
   state.clips = clips.map((c) => c.name)
   mixer = new THREE.AnimationMixer(avatar)
-  for (const c of clips) actions[c.name] = mixer.clipAction(c)
+  for (const c of clips) actions[c.name] = mixer.clipAction(trimDeskSitClip(c))
 
   /* morph shapes */
   avatar.traverse((o) => {
