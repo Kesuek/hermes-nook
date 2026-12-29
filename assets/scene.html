@@ -127,7 +127,10 @@ const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.05, 1
 camera.position.set(0, 1.27, 2.68)
 camera.lookAt(0, 1.02, -1.60)
 
-scene.add(new THREE.HemisphereLight(0xfffaff, 0xbfbad9, 1.53))
+const baseLights = []
+const hemi = new THREE.HemisphereLight(0xfffaff, 0xbfbad9, 1.53)
+scene.add(hemi)
+baseLights.push({ light: hemi, base: 1.53 })
 for (const [x, y, z, power, color] of [
   [0, 2.38, 1.9, 6, 0xffe6d9],
   [-0.65, 2.27, -1.7, 6, 0xd1e8ff],
@@ -138,6 +141,7 @@ for (const [x, y, z, power, color] of [
   const l = new THREE.PointLight(color, power, 5)
   l.position.set(x, y, z)
   scene.add(l)
+  baseLights.push({ light: l, base: power })
 }
 
 /* ------------------------------------------------------------------ */
@@ -909,6 +913,10 @@ function applyStudioLighting() {
   if (lightScene) lightScene.visible = on
   const gain = on ? Math.max(0, Number(c.power) || 0) / 100 : 0
   const reach = Math.max(0.05, (Number(c.spread) || 48) / 100)
+  /* Helligkeit/aus dimmt auch das Raum-Grundlicht (Hemisphaere + 5 Punktlichter),
+     nicht nur Leisten und Wandspill. */
+  const roomFactor = on ? Math.max(0, Math.min(3, gain)) : 0.06
+  for (const bl of baseLights) bl.light.intensity = bl.base * roomFactor
   for (const [mat, info] of lightStrips) {
     const col = c.multi ? info.color : new THREE.Color(String(c.tint || '#32cfff'))
     mat.emissive.copy(col)
