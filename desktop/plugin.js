@@ -578,7 +578,9 @@ async function submitUserText(text, boundSid, boundEpoch) {
     return false
   }
   if (viaNew) { meet.pendingNew = true; meet.pendingNewAt = Date.now() }
+  if ($meeting.get() && ep === meet.epoch) meetAckArm(ep)
   const ok = await safeSubmit(sid, t)
+  if (!ok) meetAckDisarm()
   if (!ok && viaNew) { meet.pendingNew = false; meet.pendingNewAt = 0 }
   if (ep !== meet.epoch) return false // late result after close/restart
   if (!ok) {
@@ -852,10 +854,12 @@ async function playClip(url, epoch) {
   if (meet.audio === audio) meet.audio = null
 }
 
-async function speak(text) {
+async function speak(text, opts) {
+  const interim = !!(opts && opts.interim)
   const ttsCfg = ($settings.get() && $settings.get().tts) || {}
   if (ttsCfg.enabled === false) return
   if ($mutedAgent.get() || !$meeting.get() || !meet.session) return
+  if (interim && $phase.get() === 'speaking') return // never cut a reply that is already being spoken
   const boundSession = meet.session
   const meetEpoch = meet.epoch
   const stale = () => meetEpoch !== meet.epoch || !$meeting.get() || meet.session !== boundSession
@@ -886,8 +890,10 @@ async function speak(text) {
           return null
         })
       : null
-    $phase.set('speaking')
-    postScene({ t: 'phase', value: 'speaking' })
+    if (!interim) {
+      $phase.set('speaking')
+      postScene({ t: 'phase', value: 'speaking' })
+    }
     await playClip(url, epoch)
     try {
       URL.revokeObjectURL(url)
@@ -899,11 +905,122 @@ async function speak(text) {
     }
     pending = nextUrl
   }
-  if (epoch === speechEpoch && !stale() && $phase.get() === 'speaking') {
+  if (!interim && epoch === speechEpoch && !stale() && $phase.get() === 'speaking') {
     $phase.set('idle')
     postScene({ t: 'phase', value: 'idle' })
     touchActivity()
   }
+}
+
+/* ---- Spoken interim lines in a meeting (like Desktop voice mode) ----------
+   Desktop Voice Chat acknowledges a request after a short silence and then
+   keeps saying a short progress line while tools run, until reply text
+   arrives. The meeting does the same through the meeting TTS; lines are
+   cached-short sentences per tool kind and never interrupt a live reply. */
+const MEET_ACK = { delayMs: 700, toolMs: 4000, everyMs: 10000, quietMs: 12000, tickMs: 200 }
+const meetAck = {
+  armed: false,
+  epoch: 0,
+  timer: null,
+  armedAt: 0,
+  replySeen: false,
+  playing: false,
+  ackDone: false,
+  lastLineAt: 0,
+  lastProgressAt: 0,
+  tool: null,
+  toolSince: 0,
+  lastTool: '',
+  lastKind: '',
+  lastLater: false
+}
+
+function ackKindForTool(name) {
+  const n = String(name || '').toLowerCase()
+  if (!n) return 'default'
+  if (/^(web|browser|search|fetch|extract|weather|news|http)/.test(n) || /search|fetch|extract|weather|news|http/.test(n)) return 'web'
+  if (/^(terminal|execute_code|process|patch|write_file|read_file|search_files|code|shell|run)/.test(n)) return 'code'
+  return 'default'
+}
+function progressKindForTool(name) {
+  const n = String(name || '').toLowerCase()
+  if (!n) return 'default'
+  if (/^(web_search|search_web|google_search)/.test(n) || /search/.test(n)) return 'search'
+  if (/^(web_extract|web_fetch|fetch_url|fetch|browser)/.test(n)) return 'read'
+  if (/^(terminal|execute_code|process|shell|run_|read_file|search_files|write_file|patch)/.test(n)) return 'code'
+  return 'default'
+}
+function progressLineKey(kind, later) {
+  const cap = kind === 'search' ? 'Search' : kind === 'read' ? 'Read' : kind === 'code' ? 'Code' : 'Default'
+  return 'mcProg' + cap + (later ? 'Later' : '')
+}
+function meetAckArm(epoch) {
+  meetAckDisarm()
+  if (!$meeting.get()) return
+  meetAck.armed = true
+  meetAck.epoch = epoch
+  meetAck.armedAt = Date.now()
+  meetAck.replySeen = false
+  meetAck.playing = false
+  meetAck.ackDone = false
+  meetAck.lastLineAt = 0
+  meetAck.lastProgressAt = 0
+  meetAck.tool = null
+  meetAck.toolSince = 0
+  meetAck.lastTool = ''
+  meetAck.lastKind = ''
+  meetAck.lastLater = false
+  meetAck.timer = setInterval(meetAckTick, MEET_ACK.tickMs)
+}
+function meetAckDisarm() {
+  meetAck.armed = false
+  meetAck.replySeen = false
+  if (meetAck.timer) {
+    clearInterval(meetAck.timer)
+    meetAck.timer = null
+  }
+}
+function meetAckNoteTool(name) {
+  const n = String(name || '').trim() || 'tool'
+  meetAck.tool = n
+  meetAck.toolSince = Date.now()
+  meetAck.lastTool = n
+}
+function meetAckSpeak(line) {
+  if (!line) return
+  meetAck.playing = true
+  meetAck.lastLineAt = Date.now()
+  const ep = meet.epoch
+  Promise.resolve(speak(line, { interim: true }))
+    .catch(() => {})
+    .finally(() => {
+      if (ep === meet.epoch) meetAck.playing = false
+    })
+}
+function meetAckTick() {
+  if (!meetAck.armed) return
+  if (meetAck.epoch !== meet.epoch || !$meeting.get()) { meetAckDisarm(); return }
+  if (meetAck.replySeen || meetAck.playing) return
+  if ($mutedAgent.get() || !meet.session) return
+  if (($settings.get() && $settings.get().tts && $settings.get().tts.enabled === false)) return
+  const now = Date.now()
+  if (!meetAck.ackDone) {
+    if (now - meetAck.armedAt < MEET_ACK.delayMs) return
+    meetAck.ackDone = true
+    const kind = ackKindForTool(meetAck.tool || meetAck.lastTool)
+    meetAckSpeak(tr(kind === 'web' ? 'mcAckWeb' : kind === 'code' ? 'mcAckCode' : 'mcAckDefault'))
+    return
+  }
+  const toolLong = !!meetAck.tool && now - meetAck.toolSince >= MEET_ACK.toolMs
+  const quietLong = now - (meetAck.lastLineAt || meetAck.armedAt) >= MEET_ACK.quietMs
+  if (!(toolLong || quietLong)) return
+  if (meetAck.lastProgressAt && now - meetAck.lastProgressAt < MEET_ACK.everyMs) return
+  const kind = progressKindForTool(meetAck.tool || meetAck.lastTool)
+  const later = meetAck.lastKind === kind && !meetAck.lastLater
+  meetAck.lastProgressAt = now
+  meetAck.lastKind = kind
+  meetAck.lastLater = later
+  meetAckSpeak(tr(progressLineKey(kind, later)))
 }
 
 async function startMeetingAudio() {
@@ -917,6 +1034,7 @@ async function startMeetingAudio() {
 }
 
 function stopMeetingAudio() {
+  meetAckDisarm()
   meet.epoch += 1
   meet.session = ''
   meet.pendingNew = false
@@ -2270,6 +2388,8 @@ function bindEvents(ctx) {
       if (!$meeting.get()) return // no meeting -> the Nook transcript stays untouched
       meetTurnEpoch = meet.epoch
       streamBegin()
+      meetAckDisarm()
+      meetAckArm(meet.epoch)
       bump('thinking', 20000)
       const info = $sceneInfo.get()
       if (info.walking || (info.station && info.station !== 'desk')) sendGo('desk')
@@ -2280,7 +2400,10 @@ function bindEvents(ctx) {
       if (!$meeting.get()) return // ordinary chat outside a meeting never enters the Nook log
       if (meetTurnEpoch !== meet.epoch) return // fragment of an older turn
       const p = (ev && ev.payload) || {}
-      if (typeof p.text === 'string') streamDelta(p.text)
+      if (typeof p.text === 'string' && p.text) {
+        meetAck.replySeen = true // model is speaking a reply: no more interim lines this turn
+        streamDelta(p.text)
+      }
       bump('working', 8000)
     }),
     host.onEvent('thinking.delta', (ev) => matchSession(ev) && touchActivity() && bump('thinking', 8000)),
@@ -2291,11 +2414,17 @@ function bindEvents(ctx) {
       bump('working', 8000)
       const p = (ev && ev.payload) || {}
       const name = String(p.name || (p.tool && p.tool.name) || p.toolName || '')
+      meetAckNoteTool(name)
       const st = stationForTool(name)
       if (st && $meeting.get()) sendGo(st)
     }),
     host.onEvent('tool.generating', (ev) => matchSession(ev) && touchActivity() && bump('working', 8000)),
-    host.onEvent('tool.complete', (ev) => matchSession(ev) && touchActivity() && bump('working', 4000)),
+    host.onEvent('tool.complete', (ev) => {
+      if (!matchSession(ev)) return
+      touchActivity()
+      bump('working', 4000)
+      meetAck.tool = null
+    }),
     host.onEvent('message.complete', (ev) => {
       if (!matchSession(ev)) return
       touchActivity()
@@ -2304,6 +2433,7 @@ function bindEvents(ctx) {
         return
       }
       if (meetTurnEpoch !== meet.epoch) return // late result of an older turn
+      meetAckDisarm()
       const payload = (ev && ev.payload) || {}
       const text = typeof payload.text === 'string' ? payload.text : ''
       const finalText = streamFinish(text)
@@ -2434,6 +2564,17 @@ export default {
         errNoMic: 'No microphone access in this client',
         micPrefix: 'Mic: ',
         micOn: 'Mic on',
+        mcAckCode: 'On it.',
+        mcAckDefault: 'One moment.',
+        mcAckWeb: 'Let me check that.',
+        mcProgCode: 'Still on it, working through the details.',
+        mcProgCodeLater: 'Still working, putting it all together.',
+        mcProgDefault: 'Still working on it.',
+        mcProgDefaultLater: 'Just a moment, this takes a little while.',
+        mcProgRead: 'Still checking, reading through the details.',
+        mcProgReadLater: 'Still reading, pulling out what matters.',
+        mcProgSearch: 'Still checking, looking through sources.',
+        mcProgSearchLater: 'Still checking, comparing what I found.',
         micMuted: 'Mic off (capture stopped)',
         errNoSession: 'No confirmed session — message not sent',
         submitFailed: 'Message was rejected — not sent',
@@ -2557,6 +2698,17 @@ export default {
         conflicts: (n) => `Konflikte: ${n} (rot markiert) — Überlappung oder Wand`,
         noConflicts: 'Keine Konflikte',
         apply: 'Übernehmen',
+        mcAckCode: 'Bin dran.',
+        mcAckDefault: 'Moment noch.',
+        mcAckWeb: 'Schau gleich nach.',
+        mcProgCode: 'Bin noch dran, gehe die Details durch.',
+        mcProgCodeLater: 'Arbeite noch, setze alles zusammen.',
+        mcProgDefault: 'Bin noch dran.',
+        mcProgDefaultLater: 'Moment noch, das dauert ein bisschen.',
+        mcProgRead: 'Schau noch was nach, lese die Details.',
+        mcProgReadLater: 'Lese noch, ziehe das Wichtigste heraus.',
+        mcProgSearch: 'Schau noch was nach, gehe die Quellen durch.',
+        mcProgSearchLater: 'Schau noch was nach, vergleiche, was ich gefunden habe.',
         phaseIdle: 'bereit',
         phaseThinking: 'denkt nach …',
         phaseWorking: 'arbeitet …',
@@ -2660,5 +2812,10 @@ export const __test = {
   submitUserText,
   safeSubmit,
   speak,
-  stopSpeech
+  stopSpeech,
+  MEET_ACK,
+  meetAck,
+  meetAckArm,
+  meetAckDisarm,
+  meetAckTick
 }

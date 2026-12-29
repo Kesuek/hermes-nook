@@ -581,6 +581,57 @@ console.log('chat/draft bound to meeting lifetime: ok')
   console.log('German-only speech substitutions: ok')
 }
 
+/* ---------------- 5f. spoken interim lines during a long meeting turn ---- */
+{
+  const origM = { ...T.MEET_ACK }
+  Object.assign(T.MEET_ACK, { delayMs: 40, toolMs: 70, everyMs: 150, quietMs: 400, tickMs: 10 })
+  const OrigAudio = globalThis.Audio
+  globalThis.Audio = class extends OrigAudio {
+    play() {
+      setTimeout(() => { if (!this.paused && this.onended) this.onended() }, 0)
+      return Promise.resolve()
+    }
+  }
+  let lines = []
+  restHook = (path, opts) => {
+    if (path === '/tts') { lines.push(opts && opts.body && opts.body.text); return { ok: true, mime: 'audio/wav', b64: '' } }
+    return undefined
+  }
+  host.state.activeSessionId = { get: () => 'sess-1' }
+  T.$meeting.set(false)
+  T.$chat.set([])
+  lines = []
+  T.startMeeting()
+  await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+  /* user speaks: gate arms; the model is quiet -> a short acknowledgement */
+  await T.submitUserText('rechne was', 'sess-1', T.meet.epoch)
+  host.__emit('message.start', { session_id: 'sess-1', payload: {} })
+  await waitFor(() => lines.length >= 1, 1000)
+  assert(lines.length >= 1 && lines[0] === 'One moment.', 'meeting acknowledges after a short silence (' + JSON.stringify(lines) + ')')
+  /* a long-running tool gets progress lines, alternating the kind's two lines */
+  host.__emit('tool.start', { session_id: 'sess-1', payload: { name: 'terminal' } })
+  await waitFor(() => lines.some((x) => x.includes('working through the details')), 1500)
+  assert(lines.some((x) => x.includes('working through the details')), 'long tool speaks the code progress line')
+  await waitFor(() => lines.some((x) => x.includes('putting it all together')), 1500)
+  assert(lines.some((x) => x.includes('putting it all together')), 'second progress line alternates for the same kind')
+  /* reply text arrives: no further interim lines; the final reply is spoken once */
+  host.__emit('message.delta', { session_id: 'sess-1', payload: { text: 'Fertig' } })
+  const nText = lines.length
+  await sleep(450)
+  assert(lines.length === nText, 'no interim line after reply text started (' + JSON.stringify(lines) + ')')
+  host.__emit('message.complete', { session_id: 'sess-1', payload: { text: 'Fertig' } })
+  await waitFor(() => lines.includes('Fertig'), 1000)
+  assert(lines.includes('Fertig'), 'final reply is still spoken')
+  assert(!T.meetAck.armed, 'gate is disarmed after message.complete')
+  /* mute suppresses interim lines; meeting end disarms */
+  T.stopMeetingAndClose()
+  globalThis.Audio = OrigAudio
+  Object.assign(T.MEET_ACK, origM)
+  restHook = null
+  await sleep(20)
+  console.log('meeting interim spoken lines: ok')
+}
+
 /* ---------------- 6. dispose while a mic grant is pending ---------------- */
 gum.calls = 0
 gum.mode = 'pending'
