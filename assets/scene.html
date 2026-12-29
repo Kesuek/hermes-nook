@@ -194,7 +194,12 @@ const CLOCK_DEFAULTS = { zone: 'Europe/Berlin', format: '24', date: true, second
 state.clocks = { ...CLOCK_DEFAULTS }
 state.lips = false
 state.filesDrawer = 'Drawer1'
-const LIGHT_DEFAULTS = { on: true, multi: true, power: 100, spread: 48, tint: '#32cfff' }
+const LIGHT_DEFAULTS = {
+  on: true, multi: true, power: 100, spread: 48, tint: '#32cfff',
+  wall: '#fff9ec', ink: '#319590', ceiling: '#f5f0e5',
+  wallBack: '#fff9ec', wallFront: '#fff9ec', wallLeft: '#fff9ec', wallRight: '#fff9ec',
+  paper: 'strokes', paperSize: 80
+}
 state.lights = { ...LIGHT_DEFAULTS }
 
 /* Emotes: kurze Gesichts-Ausdrücke (2,4 s), aus dem Behavior-Layer als
@@ -853,7 +858,159 @@ let lightScene = null
 let panelTouchDone = false
 let panelTouchArmed = false
 
+
+/* ------------------------------------------------------------------ */
+/* Wall & ceiling finish: colours + procedural wallpaper patterns       */
+/* ------------------------------------------------------------------ */
+
+const finishes = new Map()
+const patterns = ['strokes', 'plain', 'linen', 'stripes', 'deco', 'leaves', 'diamonds']
+const paperMaps = new Map()
+let paperKey = ''
+
+// World-space wall coordinates keep the repeat continuous above doors and windows.
+function prepareFinish(o) {
+  const name = o.name
+  if (name !== 'Decke' && !/^(Rueckwand|Wand_links|Wand_rechts|Wand_vorn)/.test(name)) return
+  const ceiling = name === 'Decke'
+  const surface = ceiling ? 'ceiling' : name.startsWith('Rueckwand') ? 'wallBack' :
+    name.startsWith('Wand_links') ? 'wallLeft' : name.startsWith('Wand_rechts') ? 'wallRight' : 'wallFront'
+  if (![...finishes.values()].includes(surface)) o.material = o.material.clone()
+  else o.material = [...finishes].find(([, id]) => id === surface)[0]
+  finishes.set(o.material, surface)
+  if (ceiling) return
+  const geo = o.geometry = o.geometry.clone()
+  const points = geo.attributes.position
+  const uv = new Float32Array(2 * points.count)
+  const v = new THREE.Vector3()
+  for (let i = 0; i < points.count; i++) {
+    v.fromBufferAttribute(points, i).applyMatrix4(o.matrixWorld)
+    uv[i*2] = name.startsWith('Wand_links') ? -v.z : name.startsWith('Wand_rechts') ? v.z : name.startsWith('Wand_vorn') ? -v.x : v.x
+    uv[i*2+1] = v.y
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+}
+
+function paintPaper(c) {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 512
+  const g = canvas.getContext('2d')
+  g.fillStyle = c.wall
+  g.fillRect(0,0,512,512)
+  g.fillStyle = g.strokeStyle = c.ink
+  g.lineWidth = 4
+  if (c.paper === 'strokes') {
+    const colors = [c.ink, '#cf805e', '#e1ae48', '#6586ba', '#819b70']
+    let seed = 719
+    function random() {
+      seed = (1664525*seed+1013904223) >>> 0
+      return seed/4294967296
+    }
+    const marks = []
+    for (let i=0; i<1200 && marks.length<48; i++) {
+      const x=(random()*512+9)%512, y=(random()*512+48)%512
+      if (marks.some(([a,b]) => Math.hypot(Math.min(Math.abs(a-x),512-Math.abs(a-x)), Math.min(Math.abs(b-y),512-Math.abs(b-y)))<58)) continue
+      marks.push([x,y])
+      const angle=(random()-.5)*Math.PI, length=24+random()*32
+      const color=colors[Math.floor(random()*colors.length)]
+      const thick=6+random()*6, curve=random()*4-2
+      for (const dx of [-512,0,512]) for (const dy of [-512,0,512]) {
+        g.save()
+        g.translate(x+dx,y+dy)
+        g.rotate(angle)
+        g.fillStyle=color
+        g.beginPath()
+        g.moveTo(-length/2,-thick*.32)
+        g.quadraticCurveTo(0,-thick*.63+curve,length/2,-thick*.49)
+        g.lineTo(length/2-1,thick*.33)
+        g.quadraticCurveTo(0,thick*.58+curve,-length/2,thick*.5)
+        g.closePath()
+        g.fill()
+        g.restore()
+      }
+    }
+  } else if (c.paper === 'linen') {
+    for (let i = 0; i < 512; i+=4) {
+      g.globalAlpha = .13 + .09*Math.sin(i*1.41)
+      g.fillRect(i,0,1.5,512)
+      g.fillRect(0,i,512,1.5)
+    }
+  } else if (c.paper === 'stripes') {
+    for (let x = 0; x < 512; x+=128) {
+      g.fillRect(x+32,0,35,512)
+      g.fillRect(x+74,0,4,512)
+    }
+  } else {
+    for (let j = -2; j <= 5; j++) for (let i = -1; i <= 2; i++) {
+      g.save()
+      g.translate(i*256+(j%2)*128,j*128)
+      if (c.paper === 'deco') {
+        for (let r of [36,57,79,103,127,149,175]) {
+          g.beginPath()
+          g.arc(0,0,r,-Math.PI*.75,-Math.PI*.25)
+          g.stroke()
+        }
+        g.beginPath();g.moveTo(-124,-124);g.lineTo(0,0);g.lineTo(124,-124);g.stroke()
+      } else if (c.paper === 'leaves') {
+        g.rotate(j%2?.46:-.46)
+        g.beginPath();g.moveTo(0,65);g.quadraticCurveTo(-8,-4,2,-68);g.stroke()
+        for (let k=0;k<4;k++) for (let sign of [-1,1]) {
+          g.beginPath()
+          g.ellipse(sign*22-2,28-k*29+sign*6,27,9,sign*-.61,0,2*Math.PI)
+          g.fill()
+        }
+      } else {
+        g.beginPath();g.moveTo(0,-128);g.lineTo(128,0);g.lineTo(0,128);g.lineTo(-128,0);g.closePath();g.stroke()
+        g.rotate(Math.PI/4);g.fillRect(-10,-10,20,20)
+      }
+      g.restore()
+    }
+  }
+  const map = new THREE.CanvasTexture(canvas)
+  map.wrapS = map.wrapT = THREE.RepeatWrapping
+  map.colorSpace = THREE.SRGBColorSpace
+  map.anisotropy = 4
+  return map
+}
+
+function applyFinish(c) {
+  if (!finishes.size) return
+  const key = [c.ink,c.paper].join('/')
+  if (key !== paperKey) {
+    for (const texture of paperMaps.values()) texture.dispose()
+    paperMaps.clear()
+    paperKey = key
+  }
+  const used = new Set()
+  for (const [mat, surface] of finishes) {
+    const ceiling = surface === 'ceiling'
+    const color = c[surface] || c.wall
+    let map = null
+    if (!ceiling && c.paper !== 'plain') {
+      if (!paperMaps.has(color)) paperMaps.set(color, paintPaper({ ...c, wall: color }))
+      map = paperMaps.get(color)
+      used.add(color)
+      map.repeat.setScalar(100/c.paperSize)
+    }
+    if (mat.map !== map) {
+      mat.map = map
+      mat.needsUpdate = true
+    }
+    mat.color.set(ceiling ? c.ceiling : map ? '#ffffff' : color)
+    mat.roughness = ceiling ? .86 : .94
+    if (ceiling) {
+      mat.emissive.copy(mat.color)
+      mat.emissiveIntensity = .17
+    }
+  }
+  for (const [colorKey, texture] of paperMaps) {
+    if (!used.has(colorKey)) { texture.dispose(); paperMaps.delete(colorKey) }
+  }
+}
+
 function setupStudioLighting(shell, led) {
+  shell.updateMatrixWorld(true)
+  shell.traverse(o => { if (o.isMesh) prepareFinish(o) })
   lightShell = shell
   lightScene = led
   lightStrips = new Map()
@@ -909,6 +1066,7 @@ const lightHues = [new THREE.Color(), new THREE.Color(), new THREE.Color(), new 
 
 function applyStudioLighting() {
   const c = state.lights
+  applyFinish(c)
   if (!lightStrips) return
   const on = c.on !== false
   if (lightScene) lightScene.visible = on
@@ -934,7 +1092,13 @@ function applyStudioLighting() {
 function setLightSettings(raw) {
   if (!raw || typeof raw !== 'object') return
   const d = state.lights
+  const colorField = key => /^#[0-9a-f]{6}$/i.test(raw[key]) ? raw[key] : d[key]
   state.lights = {
+    wallBack: colorField('wallBack'), wallFront: colorField('wallFront'),
+    wallLeft: colorField('wallLeft'), wallRight: colorField('wallRight'),
+    wall: colorField('wall'), ink: colorField('ink'), ceiling: colorField('ceiling'),
+    paper: patterns.includes(raw.paper) ? raw.paper : d.paper,
+    paperSize: Number.isFinite(raw.paperSize) ? Math.min(200, Math.max(20, raw.paperSize)) : d.paperSize,
     on: raw.on !== undefined ? !!raw.on : d.on,
     multi: raw.multi !== undefined ? !!raw.multi : d.multi,
     power: raw.power !== undefined ? Math.max(0, Math.min(300, Number(raw.power) || 0)) : d.power,

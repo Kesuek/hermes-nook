@@ -96,6 +96,11 @@ const $fClockZone = atom('Europe/Berlin')
 const $fClockFormat = atom('24')
 const $fClockDate = atom(true)
 const $fClockSeconds = atom(false)
+const wallKeys = ['wallBack', 'wallLeft', 'wallRight', 'wallFront']
+const allWalls = (color) => Object.fromEntries(wallKeys.map((key) => [key, color]))
+const finishDefaults = { wall: '#fff9ec', ink: '#319590', ceiling: '#f5f0e5', paper: 'strokes', paperSize: 80 }
+const resetFinish = () => ({ ...finishDefaults, ...allWalls(finishDefaults.wall) })
+const $finish = atom(resetFinish())
 const $fLightOn = atom(true)
 const $fLightMulti = atom(true)
 const $fLightPower = atom('100')
@@ -1413,6 +1418,8 @@ function SettingsPanel() {
   const fLightPower = useValue($fLightPower)
   const fLightSpread = useValue($fLightSpread)
   const fLightTint = useValue($fLightTint)
+  const finish = useValue($finish)
+  const changeFinish = (key, value) => $finish.set({ ...$finish.get(), ...(key === 'wall' ? allWalls(value) : {}), [key]: value })
   const zones = (() => {
     try {
       const list = typeof Intl !== 'undefined' && Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : []
@@ -1472,6 +1479,7 @@ function SettingsPanel() {
     $fClockDate.set(cl.date !== false)
     $fClockSeconds.set(!!cl.seconds)
     const li = c.lights || {}
+    $finish.set(Object.fromEntries(Object.entries({ ...finishDefaults, ...allWalls(li.wall || finishDefaults.wall) }).map(([k, v]) => [k, li[k] ?? v])))
     $fLightOn.set(li.on !== false)
     $fLightMulti.set(li.multi !== false)
     $fLightPower.set(String(li.power !== undefined ? li.power : 100))
@@ -1491,6 +1499,7 @@ function SettingsPanel() {
         seconds: !!$fClockSeconds.get()
       },
       lights: {
+        ...$finish.get(),
         on: !!$fLightOn.get(),
         multi: !!$fLightMulti.get(),
         power: Math.max(0, Math.min(300, Number($fLightPower.get()) || 0)),
@@ -1650,6 +1659,50 @@ function SettingsPanel() {
             onChange: (e) => $fLightSpread.set(e.target.value)
           })
         ]
+      }),
+      jsx('div', { style: lbl, children: t('roomFinish') }),
+      jsxs('div', {
+        style: { display: 'flex', flexWrap: 'wrap', gap: 12 },
+        children: ['wall', 'ceiling', ...wallKeys, ...(finish.paper === 'plain' ? [] : ['ink'])].map((key) =>
+          jsxs('label', {
+            style: { display: 'flex', gap: 6, alignItems: 'center' },
+            children: [
+              jsx('input', { type: 'color', value: finish[key] || '#fff9ec', onChange: (e) => changeFinish(key, e.target.value) }),
+              t('finish_' + key)
+            ]
+          }, key)
+        )
+      }),
+      jsxs('label', {
+        children: [
+          jsx('div', { style: lbl, children: t('paperLabel') }),
+          jsx('select', {
+            style: inp,
+            value: finish.paper,
+            onChange: (e) => changeFinish('paper', e.target.value),
+            children: ['strokes', 'plain', 'linen', 'stripes', 'deco', 'leaves', 'diamonds'].map((id) =>
+              jsx('option', { value: id, children: t('paper_' + id) }, id)
+            )
+          })
+        ]
+      }),
+      finish.paper !== 'plain'
+        ? jsxs('label', {
+            children: [
+              jsx('div', { style: lbl, children: t('paperSize') + ' · ' + finish.paperSize + ' cm' }),
+              jsx('input', {
+                type: 'range', min: 20, max: 200, step: 5, style: inp,
+                value: finish.paperSize,
+                onChange: (e) => changeFinish('paperSize', Number(e.target.value))
+              })
+            ]
+          })
+        : null,
+      jsx('button', {
+        type: 'button',
+        className: 'hn-btn',
+        onClick: () => $finish.set(resetFinish()),
+        children: t('finishReset')
       }),
       jsxs('label', {
         children: [
@@ -2907,6 +2960,24 @@ export default {
         lightColor: 'Light color',
         lightPower: 'Brightness',
         lightSpread: 'Light spread',
+        roomFinish: 'Walls and ceiling',
+        finish_wall: 'All walls',
+        finish_wallBack: 'Back · door',
+        finish_wallFront: 'Front',
+        finish_wallLeft: 'Left · window',
+        finish_wallRight: 'Right',
+        finish_ceiling: 'Ceiling',
+        finish_ink: 'Pattern',
+        paperLabel: 'Wallpaper',
+        paper_strokes: 'Color strokes',
+        paper_plain: 'Solid',
+        paper_linen: 'Linen',
+        paper_stripes: 'Stripes',
+        paper_deco: 'Art Deco',
+        paper_leaves: 'Leaves',
+        paper_diamonds: 'Diamonds',
+        paperSize: 'Repeat size',
+        finishReset: 'Reset surfaces',
         saved: 'saved ✓',
         saveFailedPrefix: 'Save failed: ',
         floorPlan: 'Floor plan',
@@ -2998,6 +3069,24 @@ export default {
         lightColor: 'Lichtfarbe',
         lightPower: 'Helligkeit',
         lightSpread: 'Lichtbreite',
+        roomFinish: 'Wände und Decke',
+        finish_wall: 'Alle Wände',
+        finish_wallBack: 'Hinten · Tür',
+        finish_wallFront: 'Vorn',
+        finish_wallLeft: 'Links · Fenster',
+        finish_wallRight: 'Rechts',
+        finish_ceiling: 'Decke',
+        finish_ink: 'Musterfarbe',
+        paperLabel: 'Tapete',
+        paper_strokes: 'Bunte Striche',
+        paper_plain: 'Einfarbig',
+        paper_linen: 'Leinen',
+        paper_stripes: 'Streifen',
+        paper_deco: 'Art déco',
+        paper_leaves: 'Blätter',
+        paper_diamonds: 'Rauten',
+        paperSize: 'Mustergröße',
+        finishReset: 'Oberflächen zurücksetzen',
         saved: 'gespeichert ✓',
         saveFailedPrefix: 'Speichern fehlgeschlagen: ',
         floorPlan: 'Grundriss',

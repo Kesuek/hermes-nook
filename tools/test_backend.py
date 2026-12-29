@@ -307,7 +307,8 @@ class PackIntegrationTest(unittest.TestCase):
 
     def test_lights_settings_validation(self):
         c = pa._clean_lights({"on": False, "multi": False, "power": 999, "spread": 1, "tint": "#AABBCC"})
-        self.assertEqual(c, {"on": False, "multi": False, "power": 300, "spread": 5, "tint": "#aabbcc"})
+        for k, v in {"on": False, "multi": False, "power": 300, "spread": 5, "tint": "#aabbcc"}.items():
+            self.assertEqual(c[k], v, k)
         bad = pa._clean_lights({"tint": "red", "power": "x"})
         self.assertEqual(bad["tint"], "#32cfff")
         self.assertEqual(bad["power"], 100)
@@ -441,6 +442,23 @@ class PackIntegrationTest(unittest.TestCase):
         html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
         self.assertIn("rigAnchor: 'A10_Root'", html)
         self.assertIn("anchor: 'A10_Zugang'", html)
+
+    def test_wall_finish_settings(self):
+        c = pa._clean_lights({
+            "wall": "#AABBCC", "wallLeft": "#112233", "ink": "#445566",
+            "paper": "linen", "paperSize": 400,
+        })
+        self.assertEqual(c["wall"], "#aabbcc")
+        self.assertEqual(c["wallLeft"], "#112233")
+        self.assertEqual(c["ink"], "#445566")
+        self.assertEqual(c["paper"], "linen")
+        self.assertEqual(c["paperSize"], 80)  # out of range -> keep default
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        for needle in ("prepareFinish", "paintPaper", "applyFinish", "paperMaps", "paperSize"):
+            self.assertIn(needle, html)
+        js = (API_PATH.parent.parent / "desktop" / "plugin.js").read_text(encoding="utf-8")
+        self.assertIn("roomFinish", js)
+        self.assertIn("finish_wallLeft", js)
 
 
 if __name__ == "__main__":

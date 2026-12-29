@@ -36,7 +36,12 @@ DEFAULTS: dict = {
     "stt": {"language": "de", "enabled": True},
     "tts": {"enabled": True, "muted": False},
     "clocks": {"zone": "Europe/Berlin", "format": "24", "date": True, "seconds": False},
-    "lights": {"on": True, "multi": True, "power": 100, "spread": 48, "tint": "#32cfff"},
+    "lights": {
+        "on": True, "multi": True, "power": 100, "spread": 48, "tint": "#32cfff",
+        "wall": "#fff9ec", "ink": "#319590", "ceiling": "#f5f0e5",
+        "wallBack": "#fff9ec", "wallFront": "#fff9ec", "wallLeft": "#fff9ec", "wallRight": "#fff9ec",
+        "paper": "strokes", "paperSize": 80,
+    },
     "layout": None,  # list of {key, x, z, yaw} of the active room; None = DEFAULT_LAYOUT
 }
 
@@ -72,6 +77,14 @@ def _clean_lights(raw, base: dict | None = None) -> dict:
                 out[k] = max(lo, min(hi, int(round(float(raw[k])))))
             except (TypeError, ValueError):
                 pass
+    for key in ("wall", "ink", "ceiling", "wallLeft", "wallRight", "wallBack", "wallFront"):
+        color = raw.get(key)
+        if isinstance(color, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", color):
+            out[key] = color.lower()
+    if raw.get("paper") in ("strokes", "plain", "linen", "stripes", "deco", "leaves", "diamonds"):
+        out["paper"] = raw["paper"]
+    if type(raw.get("paperSize")) in (int, float) and 20 <= raw.get("paperSize") <= 200:
+        out["paperSize"] = raw["paperSize"]
     tint = raw.get("tint")
     if isinstance(tint, str) and len(tint) == 7 and tint.startswith("#") and all(c in "0123456789abcdefABCDEF" for c in tint[1:]):
         out["tint"] = tint.lower()
