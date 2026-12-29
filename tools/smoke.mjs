@@ -592,6 +592,33 @@ console.log('chat/draft bound to meeting lifetime: ok')
   host.__emit('message.start', { session_id: 'sess-new3', payload: {} })
   assert(T.meet.session === 'sess-new3', 'forced new chat binds to the newly focused session')
   T.stopMeetingAndClose()
+  /* composer unmounted (Nook tab in front): 'new' submit falls back to session.create + prompt.submit */
+  host.state.activeSessionId = { get: () => 'sess-old' }
+  T.$meetBind.set('new')
+  host.composer.submit = () => false
+  const rpcLog = []
+  host.request = (method, args) => {
+    rpcLog.push({ method, args })
+    if (method === 'session.create') return Promise.resolve({ session_id: 'sess-created' })
+    if (method === 'prompt.submit') return Promise.resolve({ status: 'queued' })
+    return Promise.resolve({})
+  }
+  T.startMeeting()
+  await waitFor(() => T.meet.stream !== null && T.meet.poll !== null)
+  const okCreated = await T.submitUserText('hallo neuer chat')
+  await sleep(20)
+  assert(okCreated === true, 'unmounted fresh-draft composer still submits through session.create fallback')
+  assert(rpcLog.some((c) => c.method === 'session.create'), 'fallback creates a fresh session')
+  assert(rpcLog.some((c) => c.method === 'prompt.submit' && c.args.session_id === 'sess-created' && c.args.text === 'hallo neuer chat'), 'fallback submits to the created session id')
+  assert(T.meet.session === 'sess-created' && T.meet.pendingNew === false, 'meeting binds to the created session')
+  host.__emit('message.start', { session_id: 'sess-created', payload: {} })
+  host.__emit('message.delta', { session_id: 'sess-created', payload: { text: 'antwort' } })
+  host.__emit('message.complete', { session_id: 'sess-created', payload: { text: 'antwort fertig' } })
+  await sleep(40)
+  assert(T.$chat.get().some((m) => m.who === 'agent' && String(m.text).includes('antwort')), 'event from created session shows in meeting chat')
+  T.stopMeetingAndClose()
+  host.request = (method, args) => { rpcCalls.push({ method, args }); return Promise.resolve({}) }
+  host.composer.submit = (sid, text) => { submits.push({ sid, text }); return true }
   T.$meetBind.set('current')
   host.state.activeSessionId = origActive2
   host.composer.submit = (sid, text) => { submits.push({ sid, text }); return true }

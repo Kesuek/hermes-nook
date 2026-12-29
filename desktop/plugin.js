@@ -596,6 +596,20 @@ function safeSubmit(sid, text) {
   return viaRpc()
 }
 
+/* Fallback when the fresh-draft composer surface is not mounted (e.g. the
+   Nook workspace tab is in front): create the new session over the gateway and
+   submit the first prompt to its confirmed runtime id. Never used for an
+   existing session — only for the user-chosen fresh chat (session id 'new'). */
+async function createFreshSession() {
+  try {
+    const res = await host.request('session.create', { source: 'desktop', cols: 120, fast: false })
+    const sid = String((res && (res.session_id || res.sessionId || res.id)) || '')
+    return sid
+  } catch {
+    return ''
+  }
+}
+
 async function submitUserText(text, boundSid, boundEpoch) {
   const t = String(text || '').trim()
   if (!t) return false
@@ -627,7 +641,25 @@ async function submitUserText(text, boundSid, boundEpoch) {
     meet.preSubmitLive = watchedSessionId()
   }
   if ($meeting.get() && ep === meet.epoch) meetAckArm(ep)
-  const ok = await safeSubmit(sid, t)
+  let ok = await safeSubmit(sid, t)
+  if (!ok && viaNew && ep === meet.epoch) {
+    /* Fresh draft composer not mounted (Nook tab in front) -> create the new
+       session over the gateway, bind the meeting to it and submit via RPC. */
+    const created = await createFreshSession()
+    if (created) {
+      meet.session = created
+      meet.pendingNew = false
+      meet.pendingNewAt = 0
+      meet.preSubmitLive = ''
+      ok = await safeSubmit(created, t)
+      if (ok) sid = created
+      else {
+        meet.session = ''
+        meet.pendingNew = true
+        meet.pendingNewAt = Date.now()
+      }
+    }
+  }
   if (!ok) meetAckDisarm()
   if (!ok && viaNew) { meet.pendingNew = false; meet.pendingNewAt = 0; meet.preSubmitLive = '' }
   if (ep !== meet.epoch) return false // late result after close/restart
