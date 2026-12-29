@@ -22,6 +22,8 @@ No extra service runs on the client: the desktop plugin half renders a Three.js 
 - **Shared animation sets**: avatars carry only mesh + skeleton + morph targets; clips come from `Animations-no-tail.glb` / `Animations-with-tail.glb`
 - **Furniture clips**: each furniture GLB carries its own animation; a clip named like the avatar clip plays in sync (e.g. `Rummage` opens the cabinet drawer while the avatar rummages)
 - **Scene fully offline, SDK-sandboxed**: Three.js 0.170 + GLTFLoader, room/furniture/avatar GLBs and animation sets ship bundled in the package. The backend inlines Three.js into the packaged `scene.html`; the desktop half mounts that complete document as a `data:` URL in the SDK's `<SandboxedFrame>` (opaque origin, `allow-scripts`, no `srcdoc`/script assembly in plugin.js). The scene talks to the plugin only via data-only `postMessage` (asset requests, commands, state) and makes no CDN or network request at runtime — only the speech routes talk to the configured speech providers
+- **Media**: the picture frame and the television play playlists of images and videos (images advance every configured number of seconds, videos play to the end and the next item follows). The television is off by default even when media exists. Playlists and the wall/ceiling finish are edited in the floor-plan editor when the furniture is selected; settings are validated and stored as `media/<Module>.json`
+- **Room finish**: per-wall and ceiling colours with seven procedural wallpaper patterns, a pattern per wall (`paperBack/paperFront/paperLeft/paperRight`), pattern colour and repeat size
 - **Living mode**: after 25 s without session activity the avatar wanders (stations + random floor points), cooks longer, eats at the dining table, sleeps in bed or charges at the dock for hours; any session event brings it back to the desk
 - **Speech**: STT/TTS via the Hermes SDK (`services.media`) — the TTS voice and providers come from the Hermes config; avatar + room are configurable in the settings panel (the meeting follows the currently active session)
 
@@ -30,11 +32,13 @@ No extra service runs on the client: the desktop plugin half renders a Three.js 
 ```
 hermes-nook/
 ├── plugin.yaml            manifest (kind: desktop)
+├── CHANGELOG.md           version history (see it for the 0.4.x series)
 ├── __init__.py            SDK plugin: /meet command -> plugin.hermes-nook.meet.open
 ├── dashboard/
 │   ├── manifest.json      dashboard backend declaration
 │   └── plugin_api.py      FastAPI routes under /api/plugins/hermes-nook
-│                          (settings, rooms, bootstrap, scene doc, asset, stt, tts, tts-stream)
+│                          (settings, rooms, bootstrap, scene doc, asset, media, photo, video,
+│                           stt, tts, tts-stream)
 ├── desktop/plugin.js      desktop half: workspace tab, dialog, audio, living mode, room editor
 ├── assets/
 │   ├── scene.html         Three.js 0.170 scene (room, furniture, avatars, navigation, mimic)
