@@ -163,12 +163,18 @@ const state = {
   station: '',
   walking: false,
   exitingStation: '',
+  cabinets: [],
+  filesCabinetInst: '',
+  lastFilesCabinetInst: '',
+  currentFilesAnchor: null,
+  instAnchors: {},
   nav: null
 }
 const moduleRoots = {}
 let moduleInstances = []
 let moduleAnims = [] // { key, mixer, actions } — Möbel-Clips (Schublade, Topf, Rohrpost …)
 let roomAnchors = {}
+let roomInstAnchors = {}
 const gltfCache = new Map()
 window.__scene = state
 
@@ -277,11 +283,20 @@ async function applyLayout(src) {
   for (const k of Object.keys(moduleRoots)) delete moduleRoots[k]
   state.modules = []
   obst.length = 0
+  state.cabinets = []
+  state.filesCabinetInst = ''
+  state.lastFilesCabinetInst = ''
+  state.currentFilesAnchor = null
+  state.instAnchors = { ...roomInstAnchors }
   state.anchors = { ...roomAnchors }
   const items = normLayout(src)
+  const keyCounts = {}
   for (const it of items) {
     const data = modulesData[it.key]
     if (!data) continue
+    const n = (keyCounts[it.key] || 0) + 1
+    keyCounts[it.key] = n
+    const instKey = n === 1 ? it.key : it.key + '#' + n
     const gltf = await getGLB(data.file)
     const root = gltf.scene.clone(true)
     root.position.set(it.x, 0, it.z)
@@ -296,13 +311,17 @@ async function applyLayout(src) {
       const mm = new THREE.AnimationMixer(root)
       const acts = {}
       for (const c of gltf.animations) acts[c.name] = mm.clipAction(trimSceneClip(c))
-      moduleAnims.push({ key: it.key, mixer: mm, actions: acts })
+      moduleAnims.push({ key: instKey, base: it.key, mixer: mm, actions: acts })
     }
-    moduleRoots[it.key] = root
-    state.modules.push(it.key)
+    moduleRoots[instKey] = root
+    state.modules.push(instKey)
     setupWallModule(it.key, root)
-    collectAnchors(it.key, root, data)
-    for (const b of data.boxes || []) addObstacleBox(it.key, root, b)
+    collectAnchors(instKey, root, data, n === 1)
+    if (it.key === 'Cabinet') {
+      const a3 = state.instAnchors[instKey] && state.instAnchors[instKey].A3
+      if (a3) state.cabinets.push({ instKey, anchor: a3 })
+    }
+    for (const b of data.boxes || []) addObstacleBox(instKey, root, b)
   }
   buildNav()
   if (avatar && mixer) {
@@ -380,12 +399,16 @@ function anchorWorld(root, a) {
   return { pos, yaw: Math.atan2(dir.x, dir.z) }
 }
 
-function collectAnchors(modName, root, data) {
+function collectAnchors(modName, root, data, registerGlobal = true) {
   root.updateWorldMatrix(true, true)
+  const map = {}
   for (const [id, a] of Object.entries(data.anchors || {})) {
     const w = anchorWorld(root, a)
-    state.anchors[id] = { module: modName, pos: w.pos.toArray().map((v) => +v.toFixed(3)), yaw: +w.yaw.toFixed(3) }
+    const entry = { module: modName, pos: w.pos.toArray().map((v) => +v.toFixed(3)), yaw: +w.yaw.toFixed(3) }
+    map[id] = entry
+    if (registerGlobal) state.anchors[id] = entry
   }
+  state.instAnchors[modName] = map
 }
 
 /* ------------------------------------------------------------------ */
@@ -480,6 +503,18 @@ function computeStationOk() {
     if (def.requireClip && !actions[def.requireClip]) {
       /* z. B. dock braucht Riva (Dock-Clips vorhanden) */
       out[name] = false
+      continue
+    }
+    if (name === 'files' && state.cabinets && state.cabinets.length) {
+      let ok = false
+      for (const c of filesCabinetList()) {
+        if (!c.anchor || anchorBlockedByOther(c.anchor)) continue
+        const [gc, gr] = cellOf(c.anchor.pos[0], c.anchor.pos[2])
+        const [nc, nr] = nearestFree(gc, gr, 6)
+        const gi = cellIdx(nc, nr)
+        if (gi >= 0 && comp[gi]) { ok = true; break }
+      }
+      out[name] = ok
       continue
     }
     if (def.seats) {
@@ -682,9 +717,36 @@ function gotoRandomSpot() {
 
 /* Anker einer Station; bei Sitzplatz-Stationen (dining) wird ein Platz gewaehlt
    (Anker L1/L2/R1/R2), gelaufen wird zum *_Start-Anker davor. */
+/* Mehrere Aktenschraenke: je Besuch einen erreichbaren/nicht blockierten
+   waehlen und beim naechsten Mal einen anderen, damit beide genutzt werden. */
+function filesCabinetList() {
+  const all = state.cabinets || []
+  const free = all.filter((c) => c.anchor && !anchorBlockedByOther(c.anchor))
+  return free.length ? free : all
+}
+
+function chooseFilesCabinet() {
+  const list = filesCabinetList()
+  if (!list.length) {
+    state.filesCabinetInst = ''
+    state.currentFilesAnchor = state.anchors.A3 || null
+    return state.currentFilesAnchor
+  }
+  const pool = list.length > 1 ? list.filter((c) => c.instKey !== state.lastFilesCabinetInst) : list
+  const pick = pool[Math.floor(Math.random() * pool.length)] || list[0]
+  state.filesCabinetInst = pick.instKey
+  state.lastFilesCabinetInst = pick.instKey
+  state.currentFilesAnchor = pick.anchor
+  return pick.anchor
+}
+
 function stationAnchors(station, wantedSeat) {
   const def = STATIONS[station]
   if (!def) return null
+  if (station === 'files') {
+    const a = state.currentFilesAnchor || chooseFilesCabinet() || state.anchors.A3 || null
+    return a ? { seatA: a, walkA: a } : null
+  }
   if (def.seats) {
     const have = def.seats.filter((sName) => !!state.anchors[sName])
     if (!have.length) return null
@@ -718,6 +780,7 @@ function gotoStation(station, wantedSeat) {
   const prevSeat = state.diningSeat
   const prevFiles = state.filesDrawer
   if (station === 'files') {
+    if (state.station !== 'files' || !state.currentFilesAnchor) chooseFilesCabinet()
     const map = { '1': 'Drawer1', '2': 'Drawer2', '3': 'Drawer3', '4': 'Rummage', drawer1: 'Drawer1', drawer2: 'Drawer2', drawer3: 'Drawer3', rummage: 'Rummage' }
     const w = map[String(wantedSeat || '').toLowerCase()]
     state.filesDrawer = w || ['Drawer1', 'Drawer2', 'Drawer3'][Math.floor(Math.random() * 3)]
@@ -837,7 +900,9 @@ function arriveStation() {
   const def = STATIONS[station] || {}
   const a = def.seats
     ? state.anchors[state.diningSeat] || null
-    : state.anchors[def.anchor] || (def.anchorAlt ? state.anchors[def.anchorAlt] : null)
+    : station === 'files' && state.currentFilesAnchor
+      ? state.currentFilesAnchor
+      : state.anchors[def.anchor] || (def.anchorAlt ? state.anchors[def.anchorAlt] : null)
   /* Bett-Clips haben die Körperbewegung relativ zum Bettmittelpunkt gebacken:
      Root auf dem Rig-Anker (A2) halten, damit die Start-/Endpose am Einstieg steht. */
   const rig = (a && def.rigAnchor && state.anchors[def.rigAnchor]) || a
@@ -1467,8 +1532,10 @@ async function build(modules, einrichtung, aktionen, avatarName, avatarFileHint)
   const room = await loadGLB('Room.glb')
   scene.add(room.scene)
   state.anchors = {}
-  collectAnchors('Room', room.scene, modules.Room || {})
+  state.instAnchors = {}
+  collectAnchors('Room', room.scene, modules.Room || {}, true)
   roomAnchors = { ...state.anchors }
+  roomInstAnchors = { ...state.instAnchors }
   const light = await loadGLB('Light.glb')
   scene.add(light.scene)
   setupStudioLighting(room.scene, light.scene)
@@ -1993,9 +2060,11 @@ function syncModuleClips(name, loop) {
   const inDining = state.station === 'dining' || state.exitingStation === 'dining'
   const seat = inDining && state.diningSeat ? state.diningSeat : ''
   const names = seat ? [name + '_' + seat, name] : [name]
+  const activeCab = (state.station === 'files' || state.exitingStation === 'files') ? state.filesCabinetInst : ''
   for (const ma of moduleAnims) {
+    const otherCabinet = ma.base === 'Cabinet' && activeCab && ma.key !== activeCab
     for (const [cn, act] of Object.entries(ma.actions)) {
-      if (names.includes(cn)) {
+      if (!otherCabinet && names.includes(cn)) {
         act.reset()
         act.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1)
         act.clampWhenFinished = !loop

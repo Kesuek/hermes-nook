@@ -552,6 +552,11 @@ class PackIntegrationTest(unittest.TestCase):
         for needle in ("FREE_STAND_BONES", "updateFreeStandIdle", "actions['BellyRub'] || actions['Sit']", "lastVideoSrc"):
             self.assertIn(needle, html, needle)
 
+    def test_multiple_cabinets(self):
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        for needle in ("filesCabinetList", "chooseFilesCabinet", "state.cabinets.push", "lastFilesCabinetInst", "otherCabinet", "keyCounts[it.key]"):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
