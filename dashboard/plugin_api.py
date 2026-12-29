@@ -408,7 +408,7 @@ def _glb_is_avatar(path: Path) -> bool:
 
 
 #: builtin avatar ids keep their historical lowercase value (settings/logic key off 'hermobot')
-_BUILTIN_AVATAR_FILES: dict[str, str] = {"herman": "Herman.glb", "hermine": "Hermine.glb", "hermobot": "Hermobot.glb"}
+_BUILTIN_AVATAR_FILES: dict[str, str] = {"herman": "Herman.glb", "hermine": "Hermine.glb", "hermobot": "Hermobot.glb", "howlmes": "Howlmes.glb"}
 _ROOM_AUX_GLBS = {"Room.glb", "Light.glb"}
 _ROOM_AUX_PREFIXES = ("Animations-", "Rig-", "Rig.")
 

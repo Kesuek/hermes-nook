@@ -431,6 +431,12 @@ class PackIntegrationTest(unittest.TestCase):
         html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
         self.assertIn("sanitizeNodeName", html)
 
+    def test_howlmes_avatar_in_repo(self):
+        self.assertTrue((self.ROOM / "Howlmes.glb").is_file())
+        self.assertEqual(pa._BUILTIN_AVATAR_FILES.get("howlmes"), "Howlmes.glb")
+        names = [a["value"] for a in pa._avatar_choices()]
+        self.assertIn("howlmes", names)
+
 
 if __name__ == "__main__":
     unittest.main()
