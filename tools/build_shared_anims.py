@@ -237,7 +237,7 @@ def build_no_tail():
 def build_with_tail():
     felix_path = LOCAL_AVATARS / "Felix.glb"
     if not felix_path.is_file():
-        felix_path = pathlib.Path("/home/felix/.hermes/cache/scratch/wohnstudio2/Felix.glb")
+        felix_path = pathlib.Path.home() / ".hermes" / "cache" / "scratch" / "wohnstudio2" / "Felix.glb"
     fdoc, fbin = read_with_anims(felix_path, ["Felix.glb"])
     pack = AnimPacker(fdoc["nodes"], fdoc, fbin)
     have = set()

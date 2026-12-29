@@ -534,7 +534,6 @@ async def asset(name: str = Query(..., min_length=1, max_length=120)) -> dict:
 # Wall media (picture frame photo)
 # ---------------------------------------------------------------------------
 
-_MEDIA_TYPES = {"photo": ("photo.json", 8 * 1024 * 1024), "video": ("video.json", 32 * 1024 * 1024)}
 _MEDIA_MODULES = {"PictureFrame": {"seconds": 6}, "Television": {"seconds": 5}}
 _MAX_IMAGE = 8 * 1024 * 1024
 _MAX_VIDEO = 24 * 1024 * 1024
@@ -665,7 +664,7 @@ async def put_photo(payload: dict = Body(...)) -> dict:
     if not isinstance(data, str) or not data.startswith("data:image/"):
         raise HTTPException(status_code=400, detail="dataUrl must be an image data URL")
     if len(data) > _MAX_IMAGE:
-        raise HTTPException(status_code=413, detail="image too large (max 6 MB)")
+        raise HTTPException(status_code=413, detail="image too large (max 8 MB)")
     cur = _media_playlist("PictureFrame")
     items = [it for it in cur["items"] if it.get("kind") != "image"]
     items.insert(0, {"kind": "image", "name": "image", "dataUrl": data}) if data else None
