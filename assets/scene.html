@@ -719,7 +719,7 @@ function gotoStation(station, wantedSeat) {
   if (walker.active && walker.station === station && sameSeat) return
   if (!walker.active && state.station === station && sameSeat) return
   if (station === 'files' && state.station === 'files' && !walker.active && state.filesDrawer !== prevFiles) {
-    playLoop(state.filesDrawer)
+    playFilesDrawer(state.filesDrawer)
     return
   }
   const to = { x: a.pos[0], z: a.pos[2] }
@@ -763,6 +763,27 @@ function gotoStation(station, wantedSeat) {
   beginWalk()
 }
 
+/* Aktenschrank: jede Schublade oeffnet + schliesst genau einmal (Drawer1-3
+   bzw. Rummage = oberes Fach). Bei der naechsten Wiederholung kommt immer ein
+   anderes Fach dran. */
+function nextFilesDrawer(prev) {
+  const list = ((STATIONS.files && STATIONS.files.drawers) || []).filter((n) => !!actions[n])
+  const others = list.filter((n) => n !== prev)
+  const pool = others.length ? others : list
+  return pool.length ? pool[Math.floor(Math.random() * pool.length)] : ''
+}
+
+function playFilesDrawer(name) {
+  const clip = actions[name] ? name : nextFilesDrawer('')
+  if (!clip) return
+  state.filesDrawer = clip
+  playOnceThen(clip, null, () => {
+    if (state.station !== 'files' || walker.active) return
+    const next = nextFilesDrawer(clip)
+    if (next) playFilesDrawer(next)
+  })
+}
+
 function arriveStation() {
   const station = walker.station
   walker.active = false
@@ -790,6 +811,11 @@ function arriveStation() {
   }
   state.station = station
   const loopName = station === 'files' ? state.filesDrawer || 'Drawer1' : def.loop
+  if (station === 'files') {
+    playFilesDrawer(loopName)
+    report()
+    return
+  }
   if (station === 'desk') {
     /* Erst Sit zu Ende spielen; welche Loop danach folgt, entscheidet die dann
        aktuelle Phase (sonst bricht ein Phase-Event das Hinsetzen sofort ab). */
@@ -1962,7 +1988,7 @@ function playBodyGesture(clip) {
     if (state.station === 'desk') applyPhaseAction()
     else if (state.station === 'roam') startFreeStanding()
     else if (back && actions[back]) playLoop(back)
-    else if (state.station === 'files') playLoop(state.filesDrawer || 'Drawer1')
+    else if (state.station === 'files') playFilesDrawer(state.filesDrawer || 'Drawer1')
     else if (actions[STATIONS[state.station] && STATIONS[state.station].loop]) playLoop(STATIONS[state.station].loop)
   }
   playOnceThen(clip, null, finish)

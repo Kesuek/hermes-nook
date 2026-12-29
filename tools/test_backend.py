@@ -472,6 +472,11 @@ class PackIntegrationTest(unittest.TestCase):
         for needle in ("PROC_RELAX_BONES", "startProceduralRelax", "updateProceduralRelax", "stopProceduralRelax", "if (name === 'Relax')"):
             self.assertIn(needle, html, needle)
 
+    def test_files_drawer_cycle(self):
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        for needle in ("nextFilesDrawer", "playFilesDrawer", "others.length ? others : list", "actions[name] ? name : nextFilesDrawer"):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
