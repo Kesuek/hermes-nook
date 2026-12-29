@@ -195,6 +195,7 @@ let mediaNodes = []
 let photoTex = null
 let videoEl = null
 let videoTex = null
+let tvOn = true
 const CLOCK_DEFAULTS = { zone: 'Europe/Berlin', format: '24', date: true, seconds: false }
 state.clocks = { ...CLOCK_DEFAULTS }
 state.lips = false
@@ -1354,6 +1355,24 @@ function updateClocks(force) {
   }
 }
 
+function setTvPower(on) {
+  tvOn = !!on
+  if (!tvOn) {
+    if (videoEl) { try { videoEl.pause() } catch {} }
+    if (videoTex) videoTex.dispose()
+    videoTex = null
+  } else if (videoEl && videoEl.src) {
+    try { videoEl.play() } catch {}
+    if (!videoTex) {
+      videoTex = new THREE.VideoTexture(videoEl)
+      videoTex.flipY = false
+      videoTex.colorSpace = THREE.SRGBColorSpace
+      videoTex.needsUpdate = true
+    }
+  }
+  applyMediaMaterials()
+}
+
 function applyMediaMaterials() {
   for (const { mesh, kind } of mediaNodes) {
     const mat = mesh.material
@@ -1363,9 +1382,10 @@ function applyMediaMaterials() {
       mat.emissive.set(photoTex ? 0xffffff : 0x000000)
       mat.emissiveIntensity = 0.38
     } else {
-      mat.map = mat.emissiveMap = videoTex || null
-      mat.color.set(videoTex ? 0xffffff : 0x0b1524)
-      mat.emissive.set(videoTex ? 0xffffff : 0x000000)
+      const activeTex = tvOn ? videoTex : null
+      mat.map = mat.emissiveMap = activeTex || null
+      mat.color.set(activeTex ? 0xffffff : 0x0b1524)
+      mat.emissive.set(activeTex ? 0xffffff : 0x000000)
       mat.emissiveIntensity = 0.9
     }
     mat.needsUpdate = true
@@ -1411,6 +1431,7 @@ async function setVideo(dataUrl) {
     return
   }
   try {
+    tvOn = true
     let el = videoEl
     if (!el) {
       el = document.createElement('video')
@@ -2124,6 +2145,8 @@ function runCmd(name, value) {
     setLightSettings(value)
   } else if (name === 'light') {
     if (applyLightCommand(value)) window.parent.postMessage({ t: 'scene.lights', detail: { ...state.lights } }, '*')
+  } else if (name === 'tv') {
+    setTvPower(!['off', 'aus', '0', 'false'].includes(String(value || '').toLowerCase()))
   } else if (name === 'media') {
     const v = value && typeof value === 'object' ? value : {}
     if ('photo' in v) void setPhoto(String(v.photo || ''))

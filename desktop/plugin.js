@@ -2865,6 +2865,8 @@ function bindEvents(ctx) {
       } else if (cmd === 'light') {
         halt()
         postScene({ t: 'cmd', name: 'light', value })
+      } else if (cmd === 'tv') {
+        postScene({ t: 'cmd', name: 'tv', value: value || 'off' })
       }
     })
   )
