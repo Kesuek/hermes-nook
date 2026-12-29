@@ -366,7 +366,7 @@ class PackIntegrationTest(unittest.TestCase):
 
     def test_scene_has_clocks_media_drawers_fridge_and_lips(self):
         html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
-        for needle in ("setupWallModule", "imageOrientation: 'from-image'", "flipY = false", "VideoTexture", "setVideo", "setupStudioLighting", "applyStudioLighting", "changePanelColor", "name === 'lights'", "applyLightCommand", "name === 'light'",
+        for needle in ("setupWallModule", "imageOrientation: 'from-image'", "flipY = false", "VideoTexture", "setVideo", "setupStudioLighting", "applyStudioLighting", "changePanelColor", "HemisphereLight(0xfffaff, 0xbfbad9, 1.53)", "NoToneMapping", "name === 'lights'", "applyLightCommand", "name === 'light'",
                        "FridgeOpen", "FridgeSearch", "FridgeClose", "Drawer1", "Drawer2", "Drawer3",
                        "name === 'clocks'", "name === 'lips'", "1.3107864105900364", "updateClocks"):
             self.assertIn(needle, html, needle)

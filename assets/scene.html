@@ -113,30 +113,32 @@ window.addEventListener('message', (ev) => {
 const renderer = new THREE.WebGLRenderer({ antialias: true })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
 renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.ACESFilmicToneMapping
-renderer.toneMappingExposure = 1.05
-renderer.shadowMap.enabled = true
-renderer.shadowMap.type = THREE.PCFSoftShadowMap
+/* Wohnstudio-Lichtset: weiches, helles Hemisphaerenlicht + fuenf farbige
+   Punktlichter (Warm/Kalt/Fenster/Kueche/Wand), kein Tone-Mapping und keine
+   Schattenkarten — die Wandspill-Uniforms aus setupStudioLighting kommen dazu. */
+renderer.toneMapping = THREE.NoToneMapping
+renderer.shadowMap.enabled = false
 document.body.appendChild(renderer.domElement)
 
 const scene = new THREE.Scene()
-scene.background = new THREE.Color(0x0a0f16)
+scene.background = new THREE.Color(0x101522)
 
 const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.05, 100)
 camera.position.set(0, 1.27, 2.68)
 camera.lookAt(0, 1.02, -1.60)
 
-scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x1a1c22, 0.75))
-const key = new THREE.DirectionalLight(0xfff4e6, 1.1)
-key.position.set(1.5, 3.0, 2.2)
-key.castShadow = true
-key.shadow.mapSize.set(1024, 1024)
-key.shadow.camera.left = -3; key.shadow.camera.right = 3
-key.shadow.camera.top = 4; key.shadow.camera.bottom = -1
-scene.add(key)
-const glow = new THREE.PointLight(0xfff0d0, 0.9, 8, 2)
-glow.position.set(0, 2.5, -0.5)
-scene.add(glow)
+scene.add(new THREE.HemisphereLight(0xfffaff, 0xbfbad9, 1.53))
+for (const [x, y, z, power, color] of [
+  [0, 2.38, 1.9, 6, 0xffe6d9],
+  [-0.65, 2.27, -1.7, 6, 0xd1e8ff],
+  [-1.3, 1.0, -3.78, 1, 0xffb565],
+  [1.8, 1.42, -3.3, 1, 0xabddff],
+  [-2.15, 1.5, -0.4, 1.9, 0x6fbaff]
+]) {
+  const l = new THREE.PointLight(color, power, 5)
+  l.position.set(x, y, z)
+  scene.add(l)
+}
 
 /* ------------------------------------------------------------------ */
 /* State                                                               */
@@ -858,9 +860,6 @@ function setupStudioLighting(shell, led) {
       lightStrips.set(o.material, { i, color: o.material.emissive.clone(), intensity: o.material.emissiveIntensity, tex: null })
     }
   })
-  for (const [mat, info] of lightStrips) {
-    info.tex = mat
-  }
   const surfaces = new Set()
   shell.traverse((o) => {
     if (!o.isMesh || surfaces.has(o.material)) return
