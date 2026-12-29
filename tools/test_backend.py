@@ -437,6 +437,11 @@ class PackIntegrationTest(unittest.TestCase):
         names = [a["value"] for a in pa._avatar_choices()]
         self.assertIn("howlmes", names)
 
+    def test_dock_uses_root_rig_anchor(self):
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        self.assertIn("rigAnchor: 'A10_Root'", html)
+        self.assertIn("anchor: 'A10_Zugang'", html)
+
 
 if __name__ == "__main__":
     unittest.main()
