@@ -1762,8 +1762,45 @@ function playOnceThenChain(names, after, afterFn) {
   playOnceThen(first, null, () => playOnceThenChain(rest, after, afterFn))
 }
 
+/* Koerper-Emotes im Sitzen: nur die oberen Tracks (Arme/Kopf/Brust) additiv
+   ueber den laufenden Sitz-Loop legen — Becken/Beine bleiben in der Sitzpose,
+   der Loop (Type/Relax/CouchIdle/DiningIdle) liaeuf ungestoert weiter. */
+const EMOTE_LOWER_RE = /^(Becken|Oberschenkel|Schienbein|Fuß|Fußlicht|Taille|Hüfte|Huefte)/
+function playSeatedBodyEmote(name) {
+  const seated = (state.station === 'desk' || state.station === 'couch' || state.station === 'dining') &&
+    currentLoop && !pendingOnce && !freeStand.active
+  if (!seated) return false
+  const src = THREE.AnimationClip.findByName(mixerRootClips(), name)
+  if (!src) return false
+  const filtered = src.clone()
+  filtered.tracks = filtered.tracks.filter((tr) => !EMOTE_LOWER_RE.test(tr.name.split('.')[0]))
+  if (!filtered.tracks.length) return false
+  filtered.name = name + '_seated'
+  THREE.AnimationUtils.makeClipAdditive(filtered)
+  const act = mixer.clipAction(filtered)
+  act.reset()
+  act.setLoop(THREE.LoopOnce, 1)
+  act.clampWhenFinished = true
+  act.setEffectiveWeight(0.9)
+  act.fadeIn(0.18)
+  act.play()
+  const onFin = (e) => {
+    if (e.action !== act) return
+    mixer.removeEventListener('finished', onFin)
+    act.fadeOut(0.2)
+    setTimeout(() => { try { act.stop() } catch {} }, 220)
+  }
+  mixer.addEventListener('finished', onFin)
+  return true
+}
+
 function playBodyGesture(clip) {
   if (!clip || !actions[clip]) return
+  if (clip === 'Clap' || clip === 'Cheer' || clip === 'Laugh') {
+    clearEmote()
+    runEmote('smile')
+  }
+  if (playSeatedBodyEmote(clip)) return
   const back = currentLoop || (state.station === 'desk' ? 'Relax' : '')
   const finish = () => {
     if (state.station === 'desk') applyPhaseAction()
@@ -1771,10 +1808,6 @@ function playBodyGesture(clip) {
     else if (back && actions[back]) playLoop(back)
     else if (state.station === 'files') playLoop(state.filesDrawer || 'Drawer1')
     else if (actions[STATIONS[state.station] && STATIONS[state.station].loop]) playLoop(STATIONS[state.station].loop)
-  }
-  if (clip === 'Clap' || clip === 'Cheer' || clip === 'Laugh') {
-    setTimeout(() => runEmote('smile'), 0)
-    clearEmote()
   }
   playOnceThen(clip, null, finish)
 }

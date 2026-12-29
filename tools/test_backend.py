@@ -463,7 +463,7 @@ class PackIntegrationTest(unittest.TestCase):
     def test_free_standing_random_gestures(self):
         html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
         for needle in ("startFreeStanding", "updateFreeStanding", "pickFreeGesture", "FREE_GESTURES",
-                       "0.75 + Math.random() * 0.5", "Cooldown 5", "startFreeStanding()", "const FREE_GESTURES = ['Ponder']", "EMOTE_BODY"):
+                       "0.75 + Math.random() * 0.5", "Cooldown 5", "startFreeStanding()", "const FREE_GESTURES = ['Ponder']", "EMOTE_BODY", "playSeatedBodyEmote", "makeClipAdditive", "EMOTE_LOWER_RE"):
             self.assertIn(needle, html, needle)
         self.assertNotIn("state.station = 'roam'\n    playLoop('Ponder')", html)
 
