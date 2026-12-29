@@ -2713,6 +2713,9 @@ function bindEvents(ctx) {
       } else if (cmd === 'gesture') {
         halt()
         postScene({ t: 'cmd', name: 'gesture', value })
+      } else if (cmd === 'light') {
+        halt()
+        postScene({ t: 'cmd', name: 'light', value })
       }
     })
   )

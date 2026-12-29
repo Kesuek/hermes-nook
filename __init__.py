@@ -42,12 +42,14 @@ def nook_scene(ctx: ToolCall, action: str, target: str = "") -> str:
                   couch, dock, dining, dining:<L1|L2|R1|R2>, panel, roam),
             "eat" (sit and eat one bite — only while seated at the dining table),
             "gesture" (target: clap, cheer, laugh, bellyrub),
+            "light" (target: on, off, brighter, darker, wider, narrower, multi, a hex color,
+                      or tokens like power:150, spread:80, tint:#ff8800),
             "emote" (target: wave, yawn, happy, sad, thinking …) or "wave".
     """
     act = str(action or "").strip().lower()
     tgt = str(target or "").strip().lower()
-    if act not in ("go", "eat", "emote", "wave", "gesture"):
-        return f"unknown action {act!r} (use go, eat, gesture, emote, wave)"
+    if act not in ("go", "eat", "emote", "wave", "gesture", "light"):
+        return f"unknown action {act!r} (use go, eat, gesture, light, emote, wave)"
     if act == "go" and not tgt:
         return "go needs a target station (desk, files, files:1..3, fridge, stove, window, bed, couch, dock, dining, panel, roam)"
     payload: dict[str, object] = {"cmd": act, "value": tgt}

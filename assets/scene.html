@@ -936,6 +936,50 @@ function setLightSettings(raw) {
   applyStudioLighting()
 }
 
+function applyLightCommand(raw) {
+  const v = String(raw || '').trim().toLowerCase()
+  if (!v) return false
+  const cur = state.lights
+  const notify = () => true
+  if (['on', 'an', 'ein'].includes(v)) { setLightSettings({ on: true }); return notify() }
+  if (['off', 'aus'].includes(v)) { setLightSettings({ on: false }); return notify() }
+  if (['brighter', 'heller'].includes(v)) { setLightSettings({ on: true, power: cur.power + 25 }); return notify() }
+  if (['darker', 'dimmer', 'dunkler'].includes(v)) { setLightSettings({ power: cur.power - 25 }); return notify() }
+  if (['wider', 'breiter'].includes(v)) { setLightSettings({ spread: cur.spread + 10 }); return notify() }
+  if (['narrower', 'schmaler', 'enger'].includes(v)) { setLightSettings({ spread: cur.spread - 10 }); return notify() }
+  if (['multi', 'spectrum', 'mehrfarbig', 'bunt'].includes(v)) { setLightSettings({ multi: true }); return notify() }
+  if ([...v].every((ch) => /[0-9a-f#]/.test(ch)) && /^#?[0-9a-f]{6}$/.test(v)) {
+    setLightSettings({ on: true, multi: false, tint: v.startsWith('#') ? v : '#' + v })
+    return notify()
+  }
+  if (/^\d+$/.test(v)) { setLightSettings({ on: true, power: Number(v) }); return notify() }
+  const m = v.match(/^([a-z]+)\s*[:=]?\s*(.+)$/)
+  if (!m) return false
+  const key = m[1]
+  const val = m[2].trim()
+  if (key === 'power' || key === 'brightness' || key === 'helligkeit') {
+    if (!/^-?\d+$/.test(val)) return false
+    setLightSettings({ on: true, power: Number(val) })
+    return true
+  }
+  if (key === 'spread' || key === 'breite' || key === 'width') {
+    if (!/^-?\d+$/.test(val)) return false
+    setLightSettings({ spread: Number(val) })
+    return true
+  }
+  if (key === 'tint' || key === 'color' || key === 'farbe') {
+    const hex = val.replace(/^#/, '')
+    if (!/^[0-9a-f]{6}$/.test(hex)) return false
+    setLightSettings({ on: true, multi: false, tint: '#' + hex })
+    return true
+  }
+  if (key === 'multi' || key === 'mehrfarbig') {
+    setLightSettings({ multi: !['off', 'aus', '0', 'false', 'nein'].includes(val) })
+    return true
+  }
+  return false
+}
+
 function changePanelColor() {
   const c0 = new THREE.Color(String(state.lights.tint || '#32cfff'))
   c0.offsetHSL(0.19, 0, 0)
@@ -1425,6 +1469,8 @@ function runCmd(name, value) {
     setClockSettings(value)
   } else if (name === 'lights') {
     setLightSettings(value)
+  } else if (name === 'light') {
+    if (applyLightCommand(value)) window.parent.postMessage({ t: 'scene.lights', detail: { ...state.lights } }, '*')
   } else if (name === 'media') {
     const v = value && typeof value === 'object' ? value : {}
     if ('photo' in v) void setPhoto(String(v.photo || ''))
