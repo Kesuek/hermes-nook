@@ -94,6 +94,7 @@ window.addEventListener('message', (ev) => {
     if (state.built) return
     if (d.clocks) setClockSettings(d.clocks)
     if (d.photo) void setPhoto(String(d.photo))
+    if (d.video) void setVideo(String(d.video))
     build(d.modules, d.einrichtung, d.aktionen, d.avatar, d.avatarFile).catch(fail)
   } else if (d.t === 'layout') {
     if (state.built) applyLayout(d.items).catch(fail)
@@ -180,6 +181,8 @@ let emote = null
 let clockDials = []
 let mediaNodes = []
 let photoTex = null
+let videoEl = null
+let videoTex = null
 const CLOCK_DEFAULTS = { zone: 'Europe/Berlin', format: '24', date: true, seconds: false }
 state.clocks = { ...CLOCK_DEFAULTS }
 state.lips = false
@@ -968,9 +971,9 @@ function applyMediaMaterials() {
       mat.emissive.set(photoTex ? 0xffffff : 0x000000)
       mat.emissiveIntensity = 0.38
     } else {
-      mat.map = mat.emissiveMap = null
-      mat.color.set(0x0b1524)
-      mat.emissive.set(0x000000)
+      mat.map = mat.emissiveMap = videoTex || null
+      mat.color.set(videoTex ? 0xffffff : 0x0b1524)
+      mat.emissive.set(videoTex ? 0xffffff : 0x000000)
       mat.emissiveIntensity = 0.9
     }
     mat.needsUpdate = true
@@ -997,6 +1000,46 @@ async function setPhoto(dataUrl) {
     tex.needsUpdate = true
     if (photoTex) photoTex.dispose()
     photoTex = tex
+    applyMediaMaterials()
+  } catch {}
+}
+
+async function setVideo(dataUrl) {
+  const src = String(dataUrl || '')
+  if (!src) {
+    if (videoEl) {
+      try { videoEl.pause() } catch {}
+      videoEl.removeAttribute('src')
+      videoEl.load()
+    }
+    if (videoTex) videoTex.dispose()
+    videoTex = null
+    videoEl = null
+    applyMediaMaterials()
+    return
+  }
+  try {
+    let el = videoEl
+    if (!el) {
+      el = document.createElement('video')
+      el.loop = true
+      el.muted = true
+      el.playsInline = true
+      el.setAttribute('playsinline', '')
+      el.crossOrigin = 'anonymous'
+      videoEl = el
+    }
+    if (el.src !== src) {
+      el.src = src
+      try { await el.play() } catch {}
+    } else if (el.paused) {
+      try { await el.play() } catch {}
+    }
+    if (videoTex) videoTex.dispose()
+    videoTex = new THREE.VideoTexture(el)
+    videoTex.flipY = false
+    videoTex.colorSpace = THREE.SRGBColorSpace
+    videoTex.needsUpdate = true
     applyMediaMaterials()
   } catch {}
 }
@@ -1267,6 +1310,7 @@ function runCmd(name, value) {
   } else if (name === 'media') {
     const v = value && typeof value === 'object' ? value : {}
     if ('photo' in v) void setPhoto(String(v.photo || ''))
+    if ('video' in v) void setVideo(String(v.video || ''))
   } else if (name === 'eat') {
     /* DiningEat einmal (mit Platz-Suffix im Moebel), danach zurueck in DiningIdle */
     if (state.station === 'dining' && actions['DiningEat']) playOnceThen('DiningEat', 'DiningIdle')

@@ -343,9 +343,23 @@ class PackIntegrationTest(unittest.TestCase):
             self.assertIsNotNone(t, n.get("name"))
             self.assertAlmostEqual(t[1], 0.786, places=2)  # table height, not 0 (under chair)
 
+    def test_video_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            orig = pa._hermes_home
+            pa._hermes_home = lambda: pathlib.Path(d)
+            try:
+                self.assertEqual(pa._video_payload(), "")
+                res = __import__("asyncio").run(pa.put_video({"dataUrl": "data:video/mp4;base64,AAAA"}))
+                self.assertTrue(res["ok"])
+                self.assertEqual(pa._video_payload(), "data:video/mp4;base64,AAAA")
+                with self.assertRaises(Exception):
+                    __import__("asyncio").run(pa.put_video({"dataUrl": "data:image/png;base64,AAAA"}))
+            finally:
+                pa._hermes_home = orig
+
     def test_scene_has_clocks_media_drawers_fridge_and_lips(self):
         html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
-        for needle in ("setupWallModule", "imageOrientation: 'from-image'", "flipY = false",
+        for needle in ("setupWallModule", "imageOrientation: 'from-image'", "flipY = false", "VideoTexture", "setVideo",
                        "FridgeOpen", "FridgeSearch", "FridgeClose", "Drawer1", "Drawer2", "Drawer3",
                        "name === 'clocks'", "name === 'lips'", "1.3107864105900364", "updateClocks"):
             self.assertIn(needle, html, needle)
@@ -354,7 +368,9 @@ class PackIntegrationTest(unittest.TestCase):
         js = (API_PATH.parent.parent / "desktop" / "plugin.js").read_text(encoding="utf-8")
         self.assertIn("name: 'lips'", js)
         self.assertIn("nook-set-clock-zone", js)
+        self.assertIn("nook-set-video", js)
         self.assertIn("framePhoto", js)
+        self.assertIn("tvVideo", js)
 
     def test_riva_asset_is_hermobot(self):
         self.assertTrue((self.ROOM / "Hermobot.glb").is_file())

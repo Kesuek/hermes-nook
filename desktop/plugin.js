@@ -96,6 +96,7 @@ const $fClockFormat = atom('24')
 const $fClockDate = atom(true)
 const $fClockSeconds = atom(false)
 const $photo = atom('')
+const $video = atom('')
 const $avatarKey = atom(0)
 let pluginCtx = null
 
@@ -206,7 +207,8 @@ function sendSceneInit() {
     avatar: avatarName,
     avatarFile: av && av.file ? av.file : '',
     clocks: cfg.clocks || {},
-    photo: $photo.get() || ''
+    photo: $photo.get() || '',
+    video: $video.get() || ''
   })
   sceneReady = true
   $sceneStatus.set(tr('building'))
@@ -245,6 +247,14 @@ async function loadBootstrap(ctx) {
     $layout.set((b.layout || []).map((it) => ({ key: it.key, x: it.x, z: it.z, yaw: it.yaw || 0 })))
     $settings.set(b.settings || {})
     $photo.set(String(b.photo || ''))
+    pluginCtx
+      .rest('/video')
+      .then((r) => {
+        const v = String((r && r.video) || '')
+        $video.set(v)
+        if (v && sceneReady) postScene({ t: 'cmd', name: 'media', value: { video: v } })
+      })
+      .catch(() => {})
     refreshRoomInfo()
     const ttsCfg = (b.settings && b.settings.tts) || {}
     if (ttsCfg.muted === true) $mutedAgent.set(true)
@@ -1350,6 +1360,26 @@ function SettingsPanel() {
       return ['Europe/Berlin', 'UTC']
     }
   })()
+  const pickVideo = (e) => {
+    const f = e && e.target && e.target.files && e.target.files[0]
+    if (!f) return
+    const rd = new FileReader()
+    rd.onload = () => {
+      const dataUrl = String(rd.result || '')
+      if (!dataUrl) return
+      pluginCtx
+        .rest('/video', { method: 'PUT', body: { dataUrl } })
+        .then((r) => {
+          const url = (r && r.video) || dataUrl
+          $video.set(url)
+          postScene({ t: 'cmd', name: 'media', value: { video: url } })
+          $settingsMsg.set(tr('saved'))
+        })
+        .catch((err) => $settingsMsg.set(tr('errorPrefix') + String(err && err.message ? err.message : err)))
+    }
+    rd.readAsDataURL(f)
+    e.target.value = ''
+  }
   const pickPhoto = (e) => {
     const f = e && e.target && e.target.files && e.target.files[0]
     if (!f) return
@@ -1509,6 +1539,18 @@ function SettingsPanel() {
             accept: 'image/*',
             style: sel,
             onChange: pickPhoto
+          })
+        ]
+      }),
+      jsxs('label', {
+        children: [
+          jsx('div', { style: lbl, children: t('tvVideo') }),
+          jsx('input', {
+            id: 'nook-set-video',
+            type: 'file',
+            accept: 'video/*',
+            style: sel,
+            onChange: pickVideo
           })
         ]
       }),
@@ -2723,6 +2765,7 @@ export default {
         clockDate: 'Show date',
         clockSeconds: 'Show seconds',
         framePhoto: 'Picture frame photo',
+        tvVideo: 'TV video (muted loop)',
         saved: 'saved ✓',
         saveFailedPrefix: 'Save failed: ',
         floorPlan: 'Floor plan',
@@ -2803,6 +2846,7 @@ export default {
         clockDate: 'Datum anzeigen',
         clockSeconds: 'Sekunden anzeigen',
         framePhoto: 'Foto für Bilderrahmen',
+        tvVideo: 'TV-Video (stumm, Schleife)',
         saved: 'gespeichert ✓',
         saveFailedPrefix: 'Speichern fehlgeschlagen: ',
         floorPlan: 'Grundriss',

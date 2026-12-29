@@ -487,7 +487,7 @@ async def asset(name: str = Query(..., min_length=1, max_length=120)) -> dict:
 # Wall media (picture frame photo)
 # ---------------------------------------------------------------------------
 
-_MEDIA_TYPES = {"photo": ("photo.json", 8 * 1024 * 1024)}
+_MEDIA_TYPES = {"photo": ("photo.json", 8 * 1024 * 1024), "video": ("video.json", 32 * 1024 * 1024)}
 
 
 def _media_dir() -> Path:
@@ -523,6 +523,37 @@ async def put_photo(payload: dict = Body(...)) -> dict:
     d.mkdir(parents=True, exist_ok=True)
     (d / "photo.json").write_text(json.dumps({"dataUrl": data}), encoding="utf-8")
     return {"ok": True, "photo": data}
+
+
+def _video_payload() -> str:
+    """Stored TV video as a data URL ('' when none was chosen yet)."""
+    try:
+        meta = json.loads((_media_dir() / "video.json").read_text(encoding="utf-8"))
+        if isinstance(meta, dict) and isinstance(meta.get("dataUrl"), str):
+            return meta["dataUrl"]
+    except Exception:
+        pass
+    return ""
+
+
+@_router.get("/video")
+async def get_video() -> dict:
+    return {"video": _video_payload()}
+
+
+@_router.put("/video")
+async def put_video(payload: dict = Body(...)) -> dict:
+    data = payload.get("dataUrl") if isinstance(payload, dict) else None
+    if data is None:
+        data = ""
+    if not isinstance(data, str) or (data and not data.startswith("data:video/")):
+        raise HTTPException(status_code=400, detail="dataUrl must be a video data URL")
+    if len(data) > _MEDIA_TYPES["video"][1]:
+        raise HTTPException(status_code=413, detail="video too large (max 24 MB)")
+    d = _media_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "video.json").write_text(json.dumps({"dataUrl": data}), encoding="utf-8")
+    return {"ok": True, "video": data}
 
 
 @_router.get("/health")
