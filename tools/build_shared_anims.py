@@ -40,7 +40,7 @@ def read_glb(path: pathlib.Path):
 
 
 class AnimPacker:
-    def __init__(self, nodes: list[dict]):
+    def __init__(self, nodes: list[dict], src_doc: dict | None = None, src_bin: bytes = b""):
         self.nodes = []
         for n in nodes:
             clean = {k: v for k, v in n.items() if k not in STRIP_NODE_KEYS}
@@ -53,7 +53,10 @@ class AnimPacker:
         self.buffer_views: list[dict] = []
         self.accessors: list[dict] = []
         self.animations: list[dict] = []
+        self.meshes: list[dict] = []
         self._view_cache: dict[tuple[int, int], int] = {}
+        if src_doc:
+            self._add_morph_placeholders(src_doc)
 
     def _align4(self):
         while len(self.bin) % 4:
@@ -82,6 +85,46 @@ class AnimPacker:
         acc["bufferView"] = self._copy_view(src_tag, doc, binc, acc["bufferView"])
         self.accessors.append(acc)
         return len(self.accessors) - 1
+
+    def _add_raw(self, payload: bytes, acc_type: str, count: int, minmax=None) -> int:
+        while len(self.bin) % 4:
+            self.bin.append(0)
+        off = len(self.bin)
+        self.bin.extend(payload)
+        self.buffer_views.append({"buffer": 0, "byteOffset": off, "byteLength": len(payload)})
+        acc = {"bufferView": len(self.buffer_views) - 1, "componentType": 5126, "count": count, "type": acc_type}
+        if minmax:
+            acc["min"], acc["max"] = minmax
+        self.accessors.append(acc)
+        return len(self.accessors) - 1
+
+    def _add_morph_placeholders(self, src_doc: dict):
+        """Shared animation-only GLBs still need nodes with morphTargetInfluences
+        so GLTFLoader can build the weights tracks (Hermobot charging face,
+        battery LEDs). Add tiny placeholder meshes for source morph meshes."""
+        pos = self._add_raw(struct.pack("<9f", 0, 0, 0, 0.001, 0, 0, 0, 0.001, 0),
+                            "VEC3", 3, ([0, 0, 0], [0.001, 0.001, 0]))
+        zero = self._add_raw(struct.pack("<9f", 0, 0, 0, 0, 0, 0, 0, 0, 0),
+                             "VEC3", 3, ([0, 0, 0], [0, 0, 0]))
+        weight_nodes = set()
+        for anim in src_doc.get("animations", []):
+            for ch in anim.get("channels", []):
+                if ch.get("target", {}).get("path") == "weights" and ch["target"].get("node") is not None:
+                    weight_nodes.add(ch["target"]["node"])
+        for i, node in enumerate(src_doc.get("nodes", [])):
+            if i >= len(self.nodes) or "mesh" not in node or i not in weight_nodes:
+                continue
+            mesh_def = src_doc["meshes"][node["mesh"]]
+            prims = mesh_def.get("primitives", [])
+            target_count = len(prims[0].get("targets", [])) if prims else 0
+            if not target_count:
+                continue
+            prim = {"attributes": {"POSITION": pos}, "targets": [{"POSITION": zero} for _ in range(target_count)]}
+            mesh = {"name": node.get("name", ""), "primitives": [prim]}
+            if isinstance(mesh_def.get("extras"), dict):
+                mesh["extras"] = mesh_def["extras"]
+            self.meshes.append(mesh)
+            self.nodes[i]["mesh"] = len(self.meshes) - 1
 
     def add_clip(self, src_tag: int, doc: dict, binc: bytes, anim: dict, name: str | None = None):
         clips = doc.get("animations") or []
@@ -120,6 +163,7 @@ class AnimPacker:
             "scene": 0,
             "scenes": [{"nodes": scene_roots}],
             "nodes": self.nodes,
+            "meshes": self.meshes,
             "animations": self.animations,
             "accessors": self.accessors,
             "bufferViews": self.buffer_views,
@@ -165,9 +209,26 @@ def root_nodes(doc: dict) -> list[int]:
     return roots or listed
 
 
+ANIM_SOURCE_DIRS = [
+    pathlib.Path.home() / ".hermes" / "cache" / "scratch" / "wohnstudio2",
+    pathlib.Path.home() / ".hermes" / "cache" / "scratch" / "avatar_backup_embedded",
+]
+
+
+def read_with_anims(primary: pathlib.Path, fallback_names: list[str]):
+    candidates = [primary] + [d / name for d in ANIM_SOURCE_DIRS for name in fallback_names]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        doc, binc = read_glb(path)
+        if doc.get("animations"):
+            return doc, binc
+    raise SystemExit(f"no animated source found for {primary.name} (looked for {fallback_names}); pass an avatar with embedded clips")
+
+
 def build_no_tail():
-    doc, binc = read_glb(ROOM / "Hermobot.glb")
-    pack = AnimPacker(doc["nodes"])
+    doc, binc = read_with_anims(ROOM / "Hermobot.glb", ["Riva.glb", "Hermobot.glb"])
+    pack = AnimPacker(doc["nodes"], doc, binc)
     for anim in doc.get("animations", []):
         pack.add_clip(0, doc, binc, anim)
     pack.write(ROOM / "Animations-no-tail.glb", root_nodes(doc))
@@ -177,14 +238,14 @@ def build_with_tail():
     felix_path = LOCAL_AVATARS / "Felix.glb"
     if not felix_path.is_file():
         felix_path = pathlib.Path("/home/felix/.hermes/cache/scratch/wohnstudio2/Felix.glb")
-    fdoc, fbin = read_glb(felix_path)
-    pack = AnimPacker(fdoc["nodes"])
+    fdoc, fbin = read_with_anims(felix_path, ["Felix.glb"])
+    pack = AnimPacker(fdoc["nodes"], fdoc, fbin)
     have = set()
     for anim in fdoc.get("animations", []):
         pack.add_clip(0, fdoc, fbin, anim)
         have.add(anim.get("name"))
     # Dock clips only exist in Hermobot/Riva; graft the missing ones by bone name.
-    rdoc, rbin = read_glb(ROOM / "Hermobot.glb")
+    rdoc, rbin = read_with_anims(ROOM / "Hermobot.glb", ["Riva.glb", "Hermobot.glb"])
     for anim in rdoc.get("animations", []):
         if anim.get("name") not in have:
             pack.add_clip(1, rdoc, rbin, anim)

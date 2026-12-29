@@ -1884,11 +1884,16 @@ function playLoop(name) {
   currentLoop = name
   state.loop = name
   state.loopDur = clipDur(name)
+  const wasDocked = state.docked
   state.docked = name === 'ChargeIdle'
   if (state.docked) {
     /* Laden: externe Gesichts-/Lippenregler aus, Monitor-Clip übernimmt */
     clearEmote()
-    for (const k of ['Mund_A', 'Mund_O', 'Mund_E', 'Mund_I', 'Mund_U', 'Blinzeln.L', 'Blinzeln.R', 'Lächeln', 'Braue_runter', 'Braue hoch.L', 'Braue hoch.R']) setShape(k, 0)
+    for (const k of ['Mund_A', 'Mund_O', 'Mund_E', 'Mund_I', 'Mund_U', 'Blinzeln.L', 'Blinzeln.R', 'Lächeln', 'Traurig', 'Wütend', 'Gaehnen', 'Zwinkern.L', 'Zwinkern.R', 'Augen_weit', 'Braue_runter', 'Braue hoch.L', 'Braue hoch.R']) setShape(k, 0)
+  } else if (wasDocked) {
+    /* Nach dem Ausdocken das Standby-Gesicht (Morph 'Standby') zuruecksetzen */
+    setShape('Standby', 0)
+    updateBlink(0)
   }
   syncModuleClips(name, true)
   report()

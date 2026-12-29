@@ -414,7 +414,9 @@ class PackIntegrationTest(unittest.TestCase):
                 self.assertIn(name, clips, f"{fname}: {name}")
             self.assertAlmostEqual(dur(doc, binc, clips["Walk"]), 0.9667, delta=0.01)
             self.assertAlmostEqual(dur(doc, binc, clips["LookOut"]), 14.0, delta=0.05)
-            self.assertEqual(len(doc.get("meshes", [])), 0)
+            self.assertEqual(doc.get("skins", []), [])
+            # only tiny morph-placeholder meshes are allowed (for weights tracks)
+            self.assertLessEqual(len(doc.get("meshes", [])), 9)
 
     def test_avatars_have_no_embedded_animations(self):
         import struct
@@ -476,6 +478,28 @@ class PackIntegrationTest(unittest.TestCase):
         html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
         for needle in ("nextFilesDrawer", "playFilesDrawer", "others.length ? others : list", "actions[name] ? name : nextFilesDrawer"):
             self.assertIn(needle, html, needle)
+
+    def test_shared_set_keeps_morph_weights(self):
+        import struct
+
+        raw = (self.ROOM / "Animations-no-tail.glb").read_bytes()
+        jlen = int.from_bytes(raw[12:16], "little")
+        doc = json.loads(raw[20:20 + jlen])
+        charge = next(a for a in doc["animations"] if a["name"] == "ChargeIdle")
+        wtargets = {doc["nodes"][ch["target"]["node"]]["name"] for ch in charge["channels"] if ch["target"]["path"] == "weights"}
+        self.assertIn("LED0", wtargets)
+        self.assertIn("LED1", wtargets)
+        self.assertIn("Akku0", wtargets)
+        # weights tracks need a morph mesh on the target node so GLTFLoader builds them
+        by_name = {n.get("name"): n for n in doc["nodes"]}
+        for name, count in (("LED0", 14), ("LED1", 13), ("LED-1", 13), ("Akku0", 1)):
+            mesh = doc["meshes"][by_name[name]["mesh"]]
+            prim = mesh["primitives"][0]
+            self.assertEqual(len(prim["targets"]), count, name)
+            if count > 1:
+                self.assertIn("Standby", mesh["extras"]["targetNames"])
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        self.assertIn("setShape('Standby', 0)", html)
 
 
 if __name__ == "__main__":
