@@ -310,17 +310,9 @@ const BED_CLIP_TRIMS = {
 function subclipRange(clip, name, startSec, endSec) {
   const sF = Math.round(startSec * CLIP_FPS)
   const eF = Math.round(endSec * CLIP_FPS)
-  const cut = THREE.AnimationUtils.subclip(clip, name, sF, eF + 1, CLIP_FPS)
-  const shift = sF / CLIP_FPS
-  if (shift > 0) {
-    for (const tr of cut.tracks) {
-      const times = tr.times
-      for (let i = 0; i < times.length; i++) times[i] -= shift
-    }
-  }
-  if (typeof cut.resetDuration === 'function') cut.resetDuration()
-  else cut.duration = Math.max(0, ...cut.tracks.map((tr) => tr.times[tr.times.length - 1] || 0))
-  return cut
+  /* three's subclip keeps the existing keys in [sF, eF] and shifts them to
+     start at 0 itself — do NOT shift the times again. */
+  return THREE.AnimationUtils.subclip(clip, name, sF, eF + 1, CLIP_FPS)
 }
 function trimDeskSitClip(clip) {
   if (!clip || clip.name !== 'Sit' || !(clip.duration > DESK_SIT_CUT_SEC + 0.05)) return clip
