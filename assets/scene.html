@@ -260,7 +260,7 @@ async function applyLayout(src) {
     if (gltf.animations && gltf.animations.length) {
       const mm = new THREE.AnimationMixer(root)
       const acts = {}
-      for (const c of gltf.animations) acts[c.name] = mm.clipAction(trimDeskSitClip(c))
+      for (const c of gltf.animations) acts[c.name] = mm.clipAction(trimSceneClip(c))
       moduleAnims.push({ key: it.key, mixer: mm, actions: acts })
     }
     moduleRoots[it.key] = root
@@ -296,16 +296,44 @@ function setShape(name, v) {
   }
 }
 
-/* Das Sit-Clip-Asset enthält Sitzen -> vorrollen -> zurückrollen -> aufstehen
-   (endet wieder in der Stehpose, 5.08 s). Für den Schreibtisch zählt nur der
-   gesessene, vorgezogene Teil bis t = 2.5 s; dort schließt der Loop (Relax/Type)
-   nahtlos an. Gilt für Avatar- UND Möbel-Clip (DeskChair „Stuhlbewegung"). */
+/* Die Schlaf-/Sitz-Clips im Asset sind Rundläufe: z. B. Sit = hinsetzen ->
+   vorrollen -> zurückrollen -> aufstehen (endet wieder stehend), Lie = am
+   Bett stehen -> reinlegen -> aufstehen -> zurücklaufen, GetUp = aufstehen ->
+   zurücklaufen -> wieder hinlegen. Für die Szene zählt nur der nutzbare Teil;
+   danach schließt der Loop (Sleep/Relax/Type) bzw. Walk nahtlos an. */
+const CLIP_FPS = 24
 const DESK_SIT_CUT_SEC = 2.5
-const DESK_SIT_FPS = 24
+const BED_CLIP_TRIMS = {
+  Lie: [1.08, 3.0], // Haltepose am Einstieg überspringen, endet in Sleep-Pose
+  GetUp: [0, 3.4] // aufstehen bis zur Stehpose am Einstieg (vor dem Zurücklaufen)
+}
+function subclipRange(clip, name, startSec, endSec) {
+  const sF = Math.round(startSec * CLIP_FPS)
+  const eF = Math.round(endSec * CLIP_FPS)
+  const cut = THREE.AnimationUtils.subclip(clip, name, sF, eF + 1, CLIP_FPS)
+  const shift = sF / CLIP_FPS
+  if (shift > 0) {
+    for (const tr of cut.tracks) {
+      const times = tr.times
+      for (let i = 0; i < times.length; i++) times[i] -= shift
+    }
+  }
+  if (typeof cut.resetDuration === 'function') cut.resetDuration()
+  else cut.duration = Math.max(0, ...cut.tracks.map((tr) => tr.times[tr.times.length - 1] || 0))
+  return cut
+}
 function trimDeskSitClip(clip) {
   if (!clip || clip.name !== 'Sit' || !(clip.duration > DESK_SIT_CUT_SEC + 0.05)) return clip
-  const endFrame = Math.round(DESK_SIT_CUT_SEC * DESK_SIT_FPS) + 1 // inkl. Frame 60 = 2.5 s
-  return THREE.AnimationUtils.subclip(clip, 'Sit', 0, endFrame, DESK_SIT_FPS)
+  return subclipRange(clip, 'Sit', 0, DESK_SIT_CUT_SEC)
+}
+function trimBedClip(clip) {
+  if (!clip || !BED_CLIP_TRIMS[clip.name]) return clip
+  const [a, b] = BED_CLIP_TRIMS[clip.name]
+  if (!(clip.duration > b + 0.05)) return clip
+  return subclipRange(clip, clip.name, a, b)
+}
+function trimSceneClip(clip) {
+  return trimBedClip(trimDeskSitClip(clip))
 }
 
 function anchorWorld(root, a) {
@@ -556,7 +584,7 @@ const STATIONS = {
   files: { anchor: 'A3', loop: 'Rummage' },
   stove: { anchor: 'A5', loop: 'Cook' },
   window: { anchor: 'A4', loop: 'LookOut' },
-  bed: { anchor: 'A2', enter: ['Lie'], loop: 'Sleep', exit: ['GetUp'] },
+  bed: { anchor: 'Einstieg', anchorAlt: 'A2', rigAnchor: 'A2', enter: ['Lie'], loop: 'Sleep', exit: ['GetUp'] },
   tube: { anchor: 'A9', loop: 'TubeUse' },
   couch: { anchor: 'Links', enter: ['CouchSit'], loop: 'CouchIdle' },
   /* Riva-Ladestation: rein rückwärts (DockEnter->DockIn), Batterie-Loop,
@@ -631,7 +659,7 @@ function stationAnchors(station, wantedSeat) {
     const seatA = state.anchors[seat]
     return { seat, seatA, walkA: state.anchors[seat + '_Start'] || seatA }
   }
-  const a = state.anchors[def.anchor]
+  const a = state.anchors[def.anchor] || (def.anchorAlt ? state.anchors[def.anchorAlt] : null)
   return a ? { seatA: a, walkA: a } : null
 }
 
@@ -655,11 +683,11 @@ function gotoStation(station, wantedSeat) {
   const sameSeat = !def.seats || pick.seat === prevSeat
   if (walker.active && walker.station === station && sameSeat) return
   if (!walker.active && state.station === station && sameSeat) return
-  const from = { x: avatar.position.x, z: avatar.position.z }
   const to = { x: a.pos[0], z: a.pos[2] }
-  const path = findPath(from, to)
   const beginWalk = () => {
-    walker.path = path
+    /* Pfad erst jetzt berechnen: Exit-Clips (Bett: GetUp + Root zurück auf
+       den Einstieg) können die Position noch verändert haben. */
+    walker.path = findPath({ x: avatar.position.x, z: avatar.position.z }, to)
     walker.idx = 0
     walker.station = station
     walker.active = true
@@ -674,11 +702,23 @@ function gotoStation(station, wantedSeat) {
   const curDef = STATIONS[state.station] || {}
   const exits = (curDef.exit || []).filter((n) => !!actions[n])
   if (state.station && exits.length) {
+    const fromStation = state.station
     state.station = ''
     walker.station = station
     state.walking = true
     report()
-    playOnceThenChain(exits, null, beginWalk)
+    const afterExit = () => {
+      /* Nach dem Aufstehen steht der Körper am Einstieg (gebackener Offset);
+         Root dorthin setzen, damit der Walk-Clip nahtlos ansetzt. */
+      const d = STATIONS[fromStation] || {}
+      const e = d.rigAnchor ? state.anchors[d.anchor] || state.anchors[d.anchorAlt] : null
+      if (e) {
+        avatar.position.set(e.pos[0], e.pos[1], e.pos[2])
+        avatar.rotation.y = e.yaw
+      }
+      beginWalk()
+    }
+    playOnceThenChain(exits, null, afterExit)
     return
   }
   beginWalk()
@@ -700,12 +740,13 @@ function arriveStation() {
   const def = STATIONS[station] || {}
   const a = def.seats
     ? state.anchors[state.diningSeat] || null
-    : def.anchor
-      ? state.anchors[def.anchor]
-      : null
+    : state.anchors[def.anchor] || (def.anchorAlt ? state.anchors[def.anchorAlt] : null)
+  /* Bett-Clips haben die Körperbewegung relativ zum Bettmittelpunkt gebacken:
+     Root auf dem Rig-Anker (A2) halten, damit die Start-/Endpose am Einstieg steht. */
+  const rig = (a && def.rigAnchor && state.anchors[def.rigAnchor]) || a
   if (a) {
-    avatar.position.set(a.pos[0], a.pos[1], a.pos[2])
-    avatar.rotation.y = a.yaw
+    avatar.position.set(rig.pos[0], rig.pos[1], rig.pos[2])
+    avatar.rotation.y = rig.yaw
   }
   state.station = station
   if (station === 'desk') {
@@ -828,7 +869,7 @@ async function build(modules, einrichtung, aktionen, avatarName, avatarFileHint)
   clipsRef = clips
   state.clips = clips.map((c) => c.name)
   mixer = new THREE.AnimationMixer(avatar)
-  for (const c of clips) actions[c.name] = mixer.clipAction(trimDeskSitClip(c))
+  for (const c of clips) actions[c.name] = mixer.clipAction(trimSceneClip(c))
 
   /* morph shapes */
   avatar.traverse((o) => {

@@ -234,7 +234,55 @@ class DeskSitClipTest(unittest.TestCase):
     def test_scene_trims_desk_sit_for_avatar_and_modules(self):
         html = (API_PATH.parent.parent / "assets" / "scene.html").read_text()
         self.assertIn("const DESK_SIT_CUT_SEC = 2.5", html)
-        self.assertGreaterEqual(html.count("trimDeskSitClip(c)"), 2, "avatar + module clip loaders must both trim Sit")
+        self.assertGreaterEqual(html.count("trimSceneClip(c)"), 2, "avatar + module clip loaders must both trim scene clips")
+
+
+class BedClipTest(unittest.TestCase):
+    """Lie/GetUp are round-trip clips too: trim them so Sleep and Walk join
+    without standing up / lying back down, and the standing pose sits on the
+    Einstieg anchor while the Sleep pose sits on the bed rig anchor."""
+
+    ROOM = API_PATH.parent.parent / "assets" / "room"
+
+    def _clips(self, name="Animations-no-tail.glb"):
+        j, b = DeskSitClipTest._load(self.ROOM / name)
+        return j, b, {a["name"]: a for a in j["animations"]}
+
+    def _dist(self, j, b, ca, ta, cb, tb):
+        pa = DeskSitClipTest()._pose(j, b, ca, ta)
+        pb = DeskSitClipTest()._pose(j, b, cb, tb)
+        keys = [k for k in pa if k in pb]
+        self.assertTrue(keys)
+        return max(max(abs(x - y) for x, y in zip(pa[k], pb[k])) for k in keys)
+
+    def test_lie_ends_in_sleep_pose(self):
+        j, b, c = self._clips()
+        self.assertLess(self._dist(j, b, c["Lie"], 3.0, c["Sleep"], 0.0), 0.05)
+        self.assertGreater(self._dist(j, b, c["Lie"], 3.0, c["Sleep"], 0.0), -1)
+
+    def test_getup_starts_lying_and_ends_standing_like_lie_start(self):
+        j, b, c = self._clips()
+        self.assertLess(self._dist(j, b, c["GetUp"], 0.0, c["Sleep"], 0.0), 0.05)
+        self.assertLess(self._dist(j, b, c["GetUp"], 3.4, c["Lie"], 0.0), 0.05)
+
+    def test_bed_standing_pose_lands_on_einstieg_anchor(self):
+        j, b, c = self._clips()
+        # Becken translation of the standing bed pose (Lie@0) in rig units * avatar scale,
+        # rotated by the rig anchor yaw 180 => module-local anchor offset.
+        pose = DeskSitClipTest()._pose(j, b, c["Lie"], 0.0)
+        tx, ty, tz = pose[("Becken", "translation")]
+        scale, yaw = 0.175, 3.141592653589793
+        import math
+
+        x = tx * scale * math.cos(yaw) + tz * scale * math.sin(yaw)
+        z = -tx * scale * math.sin(yaw) + tz * scale * math.cos(yaw)
+        self.assertAlmostEqual(x, 0.775, delta=0.03)
+        self.assertAlmostEqual(z, 0.037, delta=0.03)
+
+    def test_scene_trims_bed_clips_and_uses_einstieg(self):
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text()
+        self.assertIn("BED_CLIP_TRIMS", html)
+        self.assertIn("rigAnchor: 'A2'", html)
 
 
 if __name__ == "__main__":
