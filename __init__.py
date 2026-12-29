@@ -44,7 +44,8 @@ def nook_scene(ctx: ToolCall, action: str, target: str = "") -> str:
             "gesture" (target: clap, cheer, laugh, bellyrub),
             "light" (target: on, off, brighter, darker, wider, narrower, multi, a hex color,
                       or tokens like power:150, spread:80, tint:#ff8800),
-            "emote" (target: wave, yawn, happy, sad, thinking …) or "wave".
+            "emote" (target: face: smile, sad, angry, yawn, surprised; body emotes:
+                    wave, clap, cheer, laugh, bellyrub) or "wave".
     """
     act = str(action or "").strip().lower()
     tgt = str(target or "").strip().lower()
