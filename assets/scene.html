@@ -768,9 +768,10 @@ function arriveStation() {
   walker.idx = 0
   state.walking = false
   if (station === 'roam') {
-    /* freier Punkt im Raum (wahlloses Umherwandern im Living-Mode) */
+    /* freier Punkt im Raum (wahlloses Umherwandern im Living-Mode):
+       ruhig stehen und in Zufallsabstaenden zufaellige Gesten spielen. */
     state.station = 'roam'
-    playLoop('Ponder')
+    startFreeStanding()
     report()
     return
   }
@@ -1514,6 +1515,146 @@ async function build(modules, einrichtung, aktionen, avatarName, avatarFileHint)
 /* Animation control                                                   */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Free standing: random gestures with variation + cooldown            */
+/* ------------------------------------------------------------------ */
+
+/* Am freien Punkt (Station roam) steht er entspannt (Sit@0 als Standpose)
+   und spielt in zufaelligen Abstaenden eine zufaellige Geste: zufaellige
+   Auswahl (nicht dieselbe zweimal), zufaellige Abspielgeschwindigkeit
+   (0,75–1,25x = dehnen/stauchen), zufaelliger Startpunkt im Loop, zufaellige
+   Wiederholungsdauer und danach eine Cooldown-Pause (5–10 s). Jede Geste hat
+   zusaetzlich eine eigene 20-s-Abklingzeit. */
+const FREE_GESTURES = ['Ponder', 'Wave', 'Clap', 'Cheer', 'Laugh', 'BellyRub']
+const freeStand = {
+  active: false,
+  stand: null,
+  gesture: null,
+  name: '',
+  endsAt: 0,
+  nextAt: 0,
+  cleanupAt: 0,
+  lastGesture: '',
+  lastUsed: {}
+}
+
+function poseFreeStand(fadeIn = 0) {
+  const base = actions['Sit']
+  if (!base) return null
+  base.stopFading()
+  base.reset()
+  base.setLoop(THREE.LoopOnce, 1)
+  base.clampWhenFinished = true
+  base.play()
+  base.paused = true
+  base.time = 0
+  base.setEffectiveWeight(fadeIn > 0 ? 0 : 1)
+  if (fadeIn > 0) base.fadeIn(fadeIn)
+  if (mixer) mixer.update(0)
+  return base
+}
+
+function stopFreeStanding() {
+  if (!freeStand.active) return
+  freeStand.active = false
+  try {
+    if (freeStand.gesture) {
+      freeStand.gesture.stopFading()
+      freeStand.gesture.stop()
+    }
+    if (freeStand.stand) {
+      freeStand.stand.stopFading()
+      freeStand.stand.stop()
+    }
+  } catch {}
+  freeStand.gesture = null
+  freeStand.stand = null
+  freeStand.name = ''
+  freeStand.lastGesture = ''
+}
+
+function startFreeStanding() {
+  stopFreeStanding()
+  cancelPendingOnce()
+  if (currentLoop && actions[currentLoop]) actions[currentLoop].stop()
+  currentLoop = null
+  state.loop = 'Stand'
+  state.loopDur = 0
+  state.docked = false
+  syncModuleClips('__stand__', true)
+  freeStand.active = true
+  freeStand.lastGesture = ''
+  freeStand.lastUsed = {}
+  freeStand.stand = poseFreeStand(0)
+  freeStand.nextAt = clock.elapsedTime + 1.2 + Math.random() * 2.4
+  freeStand.cleanupAt = 0
+  report()
+}
+
+function pickFreeGesture(now) {
+  const last = freeStand.lastGesture
+  const choices = FREE_GESTURES.filter((n) => {
+    if (!actions[n]) return false
+    if (n === last) return false
+    const used = freeStand.lastUsed[n] || -999
+    return now - used >= 20
+  })
+  const pool = choices.length ? choices : FREE_GESTURES.filter((n) => actions[n] && n !== last)
+  if (!pool.length) return ''
+  return pool[Math.floor(Math.random() * pool.length)]
+}
+
+function startFreeGesture(now) {
+  const name = pickFreeGesture(now)
+  if (!name) {
+    freeStand.nextAt = now + 4
+    return
+  }
+  const clipDur = (actions[name]._clip && actions[name]._clip.duration) || 2
+  if (freeStand.stand) freeStand.stand.fadeOut(0.28)
+  const g = actions[name]
+  g.stopFading()
+  g.reset()
+  g.setLoop(THREE.LoopRepeat, Infinity)
+  g.clampWhenFinished = false
+  g.enabled = true
+  g.play()
+  g.timeScale = 0.75 + Math.random() * 0.5 // dehnen/stauchen: 0,75–1,25x
+  g.time = Math.random() * clipDur * 0.3 // zufaelliger Einstieg in den Loop
+  g.setEffectiveWeight(0)
+  g.fadeIn(0.3)
+  freeStand.gesture = g
+  freeStand.name = name
+  freeStand.lastGesture = name
+  freeStand.lastUsed[name] = now
+  const loops = 0.75 + Math.random() * 0.7 // 0,75–1,45 Wiederholungen
+  freeStand.endsAt = now + Math.max(1.4, Math.min(4.6, (clipDur * loops) / g.timeScale))
+  freeStand.cleanupAt = 0
+  state.loop = name
+  state.loopDur = clipDur / g.timeScale
+  report()
+}
+
+function updateFreeStanding(t) {
+  if (!freeStand.active || state.station !== 'roam') return
+  if (freeStand.gesture) {
+    if (t >= freeStand.endsAt) {
+      const g = freeStand.gesture
+      g.fadeOut(0.35)
+      freeStand.cleanupAt = t + 0.36
+      freeStand.gesture = null
+      freeStand.name = ''
+      freeStand.stand = poseFreeStand(0.3)
+      freeStand.nextAt = freeStand.cleanupAt + 5 + Math.random() * 5 // Cooldown 5–10 s
+      state.loop = 'Stand'
+      state.loopDur = 0
+      report()
+    }
+    return
+  }
+  if (t >= freeStand.nextAt) startFreeGesture(t)
+}
+
 let pendingOnce = null
 
 function cancelPendingOnce() {
@@ -1548,6 +1689,7 @@ function syncModuleClips(name, loop) {
 function playLoop(name) {
   if (!actions[name]) return
   if (currentLoop === name && !pendingOnce) return
+  stopFreeStanding()
   if (name === 'PanelUse') { panelTouchArmed = true; panelTouchDone = false }
   cancelPendingOnce()
   if (currentLoop && actions[currentLoop]) actions[currentLoop].stop()
@@ -1575,6 +1717,7 @@ function playOnceThen(name, after, afterFn) {
     else playLoop(after)
     return
   }
+  stopFreeStanding()
   cancelPendingOnce()
   if (name === 'PanelUse') { panelTouchArmed = true; panelTouchDone = false }
   if (currentLoop && actions[currentLoop]) actions[currentLoop].stop()
@@ -1617,6 +1760,7 @@ function playOnceThenChain(names, after, afterFn) {
 
 function runCmd(name, value) {
   if (name === 'wave') {
+    stopFreeStanding()
     const clip = THREE.AnimationClip.findByName(mixerRootClips(), 'WaveArm')
     if (!clip) return
     const c = clip.clone()
@@ -1640,7 +1784,7 @@ function runCmd(name, value) {
     else gotoStation(stName, seatWanted)
   } else if (name === 'gesture') {
     const g = String(value || '').toLowerCase()
-    const names = { clap: 'Clap', cheer: 'Cheer', laugh: 'Laugh', bellyrub: 'BellyRub', 'belly-rub': 'BellyRub', belleyrub: 'BellyRub' }
+    const names = { clap: 'Clap', cheer: 'Cheer', laugh: 'Laugh', bellyrub: 'BellyRub', 'belly-rub': 'BellyRub', belleyrub: 'BellyRub', wave: 'Wave', ponder: 'Ponder' }
     const clip = names[g]
     if (!clip || !actions[clip]) return
     const back = currentLoop || (state.station === 'desk' ? 'Relax' : '')
@@ -1859,6 +2003,7 @@ function tick() {
     if (tP >= 0.85 && tP < 1.45) { panelTouchDone = true; changePanelColor() }
   }
   if (state.built) stepWalker(dt)
+  if (state.built) updateFreeStanding(t)
   if (state.built) updateWorkBreaks(t)
   if (state.built) updateClocks(false)
   updateTail(t, state.walking ? 1.5 : state.phase === 'speaking' || state.lips ? 1.0 : 0.45)

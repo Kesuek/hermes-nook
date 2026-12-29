@@ -460,6 +460,13 @@ class PackIntegrationTest(unittest.TestCase):
         self.assertIn("roomFinish", js)
         self.assertIn("finish_wallLeft", js)
 
+    def test_free_standing_random_gestures(self):
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        for needle in ("startFreeStanding", "updateFreeStanding", "pickFreeGesture", "FREE_GESTURES",
+                       "0.75 + Math.random() * 0.5", "Cooldown 5", "startFreeStanding()"):
+            self.assertIn(needle, html, needle)
+        self.assertNotIn("state.station = 'roam'\n    playLoop('Ponder')", html)
+
 
 if __name__ == "__main__":
     unittest.main()
