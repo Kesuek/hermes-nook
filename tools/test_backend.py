@@ -415,6 +415,22 @@ class PackIntegrationTest(unittest.TestCase):
             self.assertAlmostEqual(dur(doc, binc, clips["LookOut"]), 14.0, delta=0.05)
             self.assertEqual(len(doc.get("meshes", [])), 0)
 
+    def test_avatars_have_no_embedded_animations(self):
+        import struct
+
+        def anim_count(path):
+            raw = path.read_bytes()
+            jlen = int.from_bytes(raw[12:16], "little")
+            doc = json.loads(raw[20:20 + jlen])
+            return len(doc.get("animations") or []), len(doc.get("skins") or [])
+
+        for fname in ("Herman.glb", "Hermine.glb", "Hermobot.glb"):
+            anims, skins = anim_count(self.ROOM / fname)
+            self.assertEqual(anims, 0, f"{fname} must use the shared animation sets")
+            self.assertEqual(skins, 1, fname)
+        html = (API_PATH.parent.parent / "assets" / "scene.html").read_text(encoding="utf-8")
+        self.assertIn("sanitizeNodeName", html)
+
 
 if __name__ == "__main__":
     unittest.main()

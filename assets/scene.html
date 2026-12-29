@@ -1256,6 +1256,22 @@ async function build(modules, einrichtung, aktionen, avatarName, avatarFileHint)
     try {
       const ag = await loadGLB(animFile)
       clips = ag.animations || []
+      /* Gemeinsame Sets enthalten Tracks fuer alle Rig-Varianten (Akku/LED,
+         Daumen, Schweif …). Tracks, deren Knochen dieser Avatar nicht hat,
+         ausfiltern — der Mixer bindet sonst ins Leere und warnt. */
+      const allowed = new Set()
+      avatar.traverse((o) => {
+        if (!o.name) return
+        allowed.add(o.name)
+        try {
+          if (THREE.PropertyBinding && THREE.PropertyBinding.sanitizeNodeName) {
+            allowed.add(THREE.PropertyBinding.sanitizeNodeName(o.name))
+          }
+        } catch {}
+      })
+      clips = clips
+        .map((c) => new THREE.AnimationClip(c.name, c.duration, c.tracks.filter((tr) => allowed.has(tr.name.split('.')[0]))))
+        .filter((c) => c.tracks.length > 0)
       state.animSet = animFile
     } catch (e) {
       fail('Animations-Set ' + animFile + ': ' + (e && e.message ? e.message : e))
