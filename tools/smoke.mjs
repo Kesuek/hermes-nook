@@ -420,6 +420,8 @@ host.__emit('message.delta', { session_id: 'sess-1', payload: { text: 'halbes' }
 assert(!T.$chat.get().some((m) => String(m.text || '').includes('halbes')), 'delta stays buffered until speech starts')
 host.__emit('message.complete', { session_id: 'sess-1', payload: { text: 'halbes Ende.' } })
 await waitFor(() => T.$chat.get().some((m) => String(m.text || '').includes('halbes Ende.')), 2000)
+await sleep(80)
+assert(T.$chat.get().filter((m) => m.who === 'agent').length === 1, 'reply appears once (no duplicate from speak finally)')
 assert(ttsPaths.length === before + 1, 'reply was spoken once')
 const beforeRestart = ttsPaths.length
 T.startMeeting() // restart while the meeting is running

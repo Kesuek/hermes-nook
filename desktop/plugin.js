@@ -344,11 +344,12 @@ function streamFinish(text) {
 /* Meeting reply reveal: text is buffered while the model thinks/streams and
    only starts appearing in the meeting chat when the spoken audio actually
    starts (see startMeetReveal). Then it streams at a readable pace. */
-const meetReveal = { pending: false, started: false, buffered: '', final: '', done: false, shown: 0, timer: null }
+const meetReveal = { pending: false, started: false, finished: false, buffered: '', final: '', done: false, shown: 0, timer: null }
 function resetMeetReveal() {
   if (meetReveal.timer) { clearInterval(meetReveal.timer); meetReveal.timer = null }
   meetReveal.pending = false
   meetReveal.started = false
+  meetReveal.finished = false
   meetReveal.buffered = ''
   meetReveal.final = ''
   meetReveal.done = false
@@ -369,13 +370,14 @@ function meetRevealTick() {
     const final = meetReveal.final
     meetReveal.started = false
     meetReveal.pending = false
+    meetReveal.finished = true
     streamFinish(final)
   }
 }
 function startMeetReveal(epoch) {
   if (epoch != null && epoch !== meet.epoch) return
   if (!$meeting.get()) return
-  if (meetReveal.started) return
+  if (meetReveal.started || meetReveal.finished) return
   meetReveal.started = true
   meetReveal.pending = false
   if (!meetReveal.timer) meetReveal.timer = setInterval(meetRevealTick, 35)
